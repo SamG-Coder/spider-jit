@@ -84,7 +84,7 @@ fn survive(seed: u64, count: usize) -> (usize, usize) {
                 };
                 // Only programs that accept something: `generate` would search a long time otherwise.
                 if e.traffic(4).is_ok_and(|(_, ok)| ok > 0) {
-                    let o = Options { count: 1, threads: 1, format, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: false };
+                    let o = Options { label: String::new(), count: 1, threads: 1, format, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: false };
                     let s = e.generate(&o, &mut |_, _| Ok(())).unwrap();
                     ran += s.samples as usize;
                 }
@@ -126,7 +126,7 @@ fn deep_and_wide_programs() {
         let m = spider::compile_source(&src).unwrap_or_else(|d| panic!("{}", d[0].msg));
         let e = Engine::new(m, 1).unwrap_or_else(|_| panic!("did not build"));
         let mut got = String::new();
-        let o = Options { count: 1, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: true };
+        let o = Options { label: String::new(), count: 1, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: true };
         e.generate(&o, &mut |l, _| {
             got = l.to_string();
             Ok(())

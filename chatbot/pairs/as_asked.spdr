@@ -1,0 +1,72 @@
+# The user asks for a certain form. The better answer keeps to it; the worse one has the
+# right content in the wrong form, or breaks a rule of the system message.
+net as_asked
+seed 204
+share 3
+
+bank fruit = ["apple", "banana", "cherry", "fig", "grape", "kiwi", "lemon", "lime", "mango", "melon", "orange", "papaya", "peach", "pear", "plum", "quince", "raspberry", "strawberry"]
+bank animals = ["ant", "badger", "camel", "deer", "eagle", "fox", "goat", "hippo", "jaguar", "koala", "lion", "moose", "otter", "panda", "rabbit", "seal", "tiger", "whale", "yak", "zebra"]
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Noor", "Yuki", "Mateo", "Amara", "Omar", "Hana"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds"]
+
+node start {
+  tag skill = "as_asked"
+  let a = rand(12, 99)
+  let b = rand(12, 99)
+  -> only_number, json_only, exact_count, sorted, one_sentence, no_invention
+}
+node only_number {
+  let plus = chance(0.5)
+  let r = if plus then a + b else a * b
+  let sign = if plus then "+" else "x"
+  user "What is {a} {sign} {b}? {pick(["Reply with only the number.", "Just the number, please.", "Number only, no words."])}"
+  assistant "{r}"
+  rejected pick(["Sure! {a} {sign} {b} equals {r}.", "The answer is {r}.", "{a} {sign} {b} = {r}. Let me know if you need anything else!"])
+}
+node json_only {
+  let who = pick(names)
+  let city = pick(cities)
+  let age = rand(18, 80)
+  system pick(["Reply only with valid JSON.", "You are an API. Every reply must be a JSON object and nothing else."])
+  user pick(["{who} is {age} and lives in {city}. Give me name, age and city.", "Extract name, age and city: \"I'm {who}, {age} years old, from {city}.\""])
+  let good = "{{\"name\": \"{who}\", \"age\": {age}, \"city\": \"{city}\"}}"
+  assistant good
+  rejected pick(["Here is the JSON you asked for:\n\n{good}", "{{name: {who}, age: {age}, city: {city}}}", "Name: {who}\nAge: {age}\nCity: {city}", "{{\"name\": \"{who}\", \"age\": \"{age}\", \"city\": \"{city}\",}}"])
+}
+node exact_count {
+  let k = rand(3, 6)
+  let fruity = chance(0.5)
+  let xs = sample(if fruity then fruit else animals, k + 2)
+  let n_bad = pick([k - 1, k + 1, k + 2])
+  user pick(["Name exactly {words(k)} {if fruity then "fruits" else "animals"}, separated by commas.", "Give me {words(k)} {if fruity then "fruits" else "animals"}, no more and no fewer, separated by commas."])
+  assistant join(slice(xs, 0, k), ", ")
+  rejected join(slice(xs, 0, n_bad), ", ")
+}
+node sorted {
+  let xs = sample(if chance(0.5) then fruit else animals, rand(4, 7))
+  let ys = sort(xs)
+  let i = rand(0, len(ys) - 2)
+  let bad = [text]
+  for j in 0..len(ys) { bad = append(bad, if j == i then ys[i + 1] elif j == i + 1 then ys[i] else ys[j]) }
+  user pick(["Put these in alphabetical order: {join(xs, ", ")}", "Sort alphabetically: {join(xs, ", ")}"])
+  assistant join(ys, ", ")
+  rejected if chance(0.3) then join(reverse(ys), ", ") else join(bad, ", ")
+}
+node one_sentence {
+  let km = rand(2, 40) * 10
+  let mph = rand(2, 100)
+  system pick(["Answer in exactly one sentence.", "Every reply must be a single sentence."])
+  let v = rand(0, 1)
+  user if v == 0 then "How many minutes are there in {mph} hours?" else "What's {a} plus {b}?"
+  let line = if v == 0 then "{mph} hours have {mph * 60:,} minutes." else "{a} plus {b} is {a + b}."
+  assistant line
+  rejected if v == 0 then pick(["Good question. An hour has 60 minutes. That means {mph} hours have {mph} x 60 = {mph * 60:,} minutes.", "{line} An hour has 60 minutes. I hope that helps!"]) else pick(["Let's add them up. {a} plus {b} is {a + b}. Is there anything else you'd like to add?", "{line} You can check it by taking {b} away again."])
+}
+node no_invention {
+  let who2 = sample(names, 3)
+  let place = pick(cities)
+  let hh = rand(8, 20)
+  user "\"{who2[0]} and {who2[1]} are meeting in {place} at {hh}:00.\"\n\n{pick(["Based on this message, what does {who2[2]} do there?", "From this message: which restaurant are they going to?", "According to this, how long will they stay?"])}"
+  assistant pick(["The message doesn't say. It only tells us that {who2[0]} and {who2[1]} are meeting in {place} at {hh}:00.", "That isn't in the message. It gives the people ({who2[0]} and {who2[1]}), the place ({place}) and the time ({hh}:00)."])
+  rejected pick(["They're going to the Golden Lion for about two hours, and {who2[2]} is joining later.", "They'll be there until {hh + 2}:00 with {who2[2]}, at a small Italian restaurant in the centre of {place}."])
+}

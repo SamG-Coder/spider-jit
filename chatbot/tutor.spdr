@@ -1,0 +1,145 @@
+# A maths tutor who does not give the answer away. The student makes real mistakes, and the
+# hint is about the mistake that was made.
+net tutor
+seed 111
+share 2
+mix topic { equation: 40%, fraction: 30%, area: 30% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Noor", "Yuki", "Mateo", "Amara", "Omar", "Hana"]
+fn good() -> text { return pick(["That's right!", "Exactly.", "Yes, well done.", "Correct!"]) }
+
+node start {
+  tag skill = "tutor"
+  let who = pick(names)
+  let begged = false
+  system pick(["You are a patient maths tutor. Never give the final answer straight away. Ask one short question or give one hint at a time.", "You help {who}, a student, with maths. Guide them step by step and let them find the answer themselves.", "Act as a tutor. Don't solve the exercise for the student. Point out mistakes kindly and give one hint at a time."])
+  -> equation, fraction, area
+}
+
+node equation {
+  tag topic = "equation"
+  let x0 = rand(2, 15)
+  let a = rand(2, 9)
+  let b = rand(2, 30)
+  let minus = chance(0.4)
+  let c = if minus then a * x0 - b else a * x0 + b
+  require c > 0
+  let op = if minus then "-" else "+"
+  let undo = if minus then "add" else "subtract"
+  let step1 = a * x0
+  user pick(["I need to solve {a}x {op} {b} = {c}. What's x?", "Can you solve {a}x {op} {b} = {c} for me?", "I'm stuck on {a}x {op} {b} = {c}."])
+  assistant pick(["Let's work it out together. What could you do to both sides so that only {a}x is left on the left?", "Good one to practise on. First get {a}x on its own: what do you have to do with the {b}?"])
+  -> beg : 25%, slip1 : 40%, step_ok : 35%
+}
+node beg {
+  begged = true
+  user pick(["Can't you just tell me the answer?", "I don't have time, just give me the answer.", "I don't know. Please just tell me."])
+  assistant pick(["You're closer than you think. There's a {op} {b} on the left. What's the opposite of that?", "I'd rather help you get it yourself, so the next one is easy. Try to {undo} {b} on both sides. What do you get on the right?"])
+  -> slip1 : 45%, step_ok : 55%
+}
+node slip1 {
+  let bad = if minus then c - b else c + b
+  user pick(["I get {a}x = {bad}.", "Is it {a}x = {bad}?"])
+  assistant "Not quite: you {if minus then "subtracted" else "added"} {b}, but to undo {op} {b} you need to do the opposite. What's {c} {if minus then "+" else "-"} {b}?"
+  user "{step1}. So {a}x = {step1}."
+  assistant "{good()} Now, if {a} times x is {step1}, how do you find x?"
+  -> finish
+}
+node step_ok {
+  user pick(["{capitalize(undo)} {b}? Then {a}x = {step1}.", "{a}x = {step1}?"])
+  assistant "{good()} What's the last step to get x alone?"
+  -> finish
+}
+node finish {
+  -> finish_ok : 60%, finish_slip : 40%
+}
+node finish_slip {
+  let bad2 = pick([step1 - a, x0 + 1, x0 - 1])
+  require bad2 != x0 and bad2 > 0
+  user pick(["x = {bad2}?", "Is x {bad2}?"])
+  assistant "Let's test that: {a} x {bad2} is {a * bad2}, and we need {step1}. {if bad2 == step1 - a then "It looks like you subtracted {a} instead of dividing by it." else "You're very close."} Try {step1} divided by {a} again."
+  -> finish_ok
+}
+node finish_ok {
+  user pick(["x = {x0}!", "Divide by {a}, so x = {x0}.", "Then x is {x0}."])
+  assistant "{good()} Check it: {a} x {x0} {op} {b} = {c}. {pick(["You did that yourself.", "Want to try another one?", "Nicely done."])}"
+}
+
+node fraction {
+  tag topic = "fraction"
+  let d1 = rand(2, 9)
+  let d2 = rand(2, 9)
+  let n1 = rand(1, d1 - 1)
+  let n2 = rand(1, d2 - 1)
+  require d1 != d2 and gcd(n1, d1) == 1 and gcd(n2, d2) == 1
+  let m = lcm(d1, d2)
+  let t1 = n1 * m // d1
+  let t2 = n2 * m // d2
+  let top = t1 + t2
+  let g = gcd(top, m)
+  user pick(["How do I add {n1}/{d1} and {n2}/{d2}?", "What's {n1}/{d1} + {n2}/{d2}?"])
+  -> f_common : 50%, f_naive : 50%
+}
+node f_common {
+  assistant "The bottoms are different, so we can't add them yet. What's the smallest number that both {d1} and {d2} divide into?"
+  -> f_lcm : 65%, f_not_smallest when d1 * d2 != m : 35%
+}
+node f_not_smallest {
+  user "{d1 * d2}?"
+  assistant "That works, because both divide into {d1 * d2}. There's a smaller one, though, which keeps the numbers easy. Can you find it?"
+  -> f_lcm
+}
+node f_naive {
+  assistant "What would you try first?"
+  user "Add the tops and the bottoms: {n1 + n2}/{d1 + d2}?"
+  assistant "Tempting, but fractions don't add that way: {n1}/{d1} and {n2}/{d2} are cut into pieces of different sizes. We need equal pieces first. Which number do {d1} and {d2} both divide into?"
+  -> f_lcm
+}
+node f_lcm {
+  user pick(["{m}.", "Is it {m}?"])
+  assistant "{good()} Now write both fractions with {m} at the bottom. What does {n1}/{d1} become?"
+  user "{t1}/{m}"
+  assistant "Right. And {n2}/{d2}?"
+  user "{t2}/{m}"
+  assistant "Good. Now that the bottoms match, add the tops."
+  user "{t1} + {t2} = {top}, so {top}/{m}."
+  -> f_done when g == 1, f_simplify when g > 1
+}
+node f_done {
+  assistant "{good()} {top}/{m} can't be simplified further{if top > m then ", though you can also write it as {top // m} {top % m}/{m}" else ""}. You're done."
+}
+node f_simplify {
+  assistant "Correct. One last thing: can you make {top}/{m} simpler? Look for a number that divides both."
+  user pick(["Divide by {g}: {if m // g == 1 then "{top // g}" else "{top // g}/{m // g}"}.", "{if m // g == 1 then "It's {top // g}" else "{top // g}/{m // g}"}?"])
+  assistant "{good()} So {n1}/{d1} + {n2}/{d2} = {if m // g == 1 then "{top // g}" else "{top // g}/{m // g}"}."
+}
+
+node area {
+  tag topic = "area"
+  let w = rand(3, 20)
+  let h = rand(3, 20)
+  require w != h
+  let place = pick(["garden", "room", "poster", "field", "carpet"])
+  user pick(["What's the area of a {place} that is {w} m by {h} m?", "A {place} is {w} m long and {h} m wide. How big is its area?"])
+  assistant pick(["Picture it covered in squares of 1 m by 1 m. How many squares fit in one row, and how many rows are there?", "What does \"area\" measure, and how could you count it here?"])
+  -> a_edge : 50%, a_ok : 50%
+}
+node a_edge {
+  user pick(["I added all the sides: {2 * (w + h)}.", "{w} + {h} + {w} + {h} = {2 * (w + h)}?"])
+  assistant "That's the distance around the {place}, the perimeter. The sum is right, but area is about what's inside. If there are {h} rows with {w} squares each, how many squares is that?"
+  -> a_ok
+}
+node a_ok {
+  user pick(["{w} x {h} = {w * h}?", "{w * h}."])
+  assistant "{good()} And which unit does it have: metres or square metres?"
+  -> a_unit : 60%, a_wrong_unit : 40%
+}
+node a_wrong_unit {
+  user "Metres?"
+  assistant "Metres measure a length. You counted squares of one metre by one metre, so what would you call that?"
+  -> a_unit
+}
+node a_unit {
+  user pick(["Square metres.", "Square metres, so {w * h} square metres."])
+  assistant "{good()} The {place} has an area of {w * h} square metres."
+}

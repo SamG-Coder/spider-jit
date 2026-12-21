@@ -1,0 +1,90 @@
+# General knowledge from a table written by hand: capitals, continents, elements, units.
+# Many users have a wrong idea in mind, and the bot corrects it without a lecture.
+net facts
+seed 113
+share 2
+mix case { capital: 30%, wrong_capital: 24%, element: 18%, units: 28% }
+
+# `not_it` is the city people often take for the capital.
+bank countries(name, capital, not_it, continent) = [("Australia", "Canberra", "Sydney", "Oceania"), ("Canada", "Ottawa", "Toronto", "North America"), ("Turkey", "Ankara", "Istanbul", "Asia and partly in Europe"), ("Brazil", "Brasília", "Rio de Janeiro", "South America"),
+  ("Switzerland", "Bern", "Zurich", "Europe"), ("New Zealand", "Wellington", "Auckland", "Oceania"), ("Morocco", "Rabat", "Casablanca", "Africa"), ("Vietnam", "Hanoi", "Ho Chi Minh City", "Asia"), ("Nigeria", "Abuja", "Lagos", "Africa"),
+  ("Pakistan", "Islamabad", "Karachi", "Asia"), ("India", "New Delhi", "Mumbai", "Asia"), ("China", "Beijing", "Shanghai", "Asia"), ("Kazakhstan", "Astana", "Almaty", "Asia and partly in Europe"), ("Tanzania", "Dodoma", "Dar es Salaam", "Africa"),
+  ("Ecuador", "Quito", "Guayaquil", "South America"), ("Germany", "Berlin", "Munich", "Europe"), ("Italy", "Rome", "Milan", "Europe"), ("Spain", "Madrid", "Barcelona", "Europe"), ("Japan", "Tokyo", "Osaka", "Asia"), ("Poland", "Warsaw", "Krakow", "Europe"),
+  ("Portugal", "Lisbon", "Porto", "Europe"), ("Scotland", "Edinburgh", "Glasgow", "Europe"), ("Egypt", "Cairo", "Alexandria", "Africa and partly in Asia"), ("Kenya", "Nairobi", "Mombasa", "Africa"), ("Peru", "Lima", "Cusco", "South America"),
+  ("Colombia", "Bogotá", "Medellín", "South America"), ("Denmark", "Copenhagen", "Aarhus", "Europe"), ("Belgium", "Brussels", "Antwerp", "Europe"), ("Croatia", "Zagreb", "Split", "Europe"), ("Bangladesh", "Dhaka", "Chittagong", "Asia"), ("Ghana", "Accra", "Kumasi", "Africa"),
+  ("Mexico", "Mexico City", "Guadalajara", "North America"), ("Cuba", "Havana", "Santiago de Cuba", "North America"), ("Greece", "Athens", "Thessaloniki", "Europe"), ("Sweden", "Stockholm", "Gothenburg", "Europe"), ("Norway", "Oslo", "Bergen", "Europe")]
+bank elements(name, symbol, number, kind) = [("hydrogen", "H", 1, "gas"), ("helium", "He", 2, "gas"), ("carbon", "C", 6, "nonmetal"), ("nitrogen", "N", 7, "gas"), ("oxygen", "O", 8, "gas"), ("neon", "Ne", 10, "gas"), ("sodium", "Na", 11, "metal"), ("magnesium", "Mg", 12, "metal"),
+  ("aluminium", "Al", 13, "metal"), ("sulfur", "S", 16, "nonmetal"), ("chlorine", "Cl", 17, "gas"), ("potassium", "K", 19, "metal"), ("calcium", "Ca", 20, "metal"), ("iron", "Fe", 26, "metal"), ("nickel", "Ni", 28, "metal"), ("copper", "Cu", 29, "metal"), ("zinc", "Zn", 30, "metal"),
+  ("silver", "Ag", 47, "metal"), ("tin", "Sn", 50, "metal"), ("gold", "Au", 79, "metal"), ("mercury", "Hg", 80, "metal"), ("lead", "Pb", 82, "metal")]
+bank units(from, to, factor, digits) = [("miles", "kilometres", 1.609344, 2), ("kilometres", "miles", 0.621371192, 2), ("pounds", "kilograms", 0.45359237, 2), ("kilograms", "pounds", 2.20462262, 1), ("inches", "centimetres", 2.54, 2), ("feet", "metres", 0.3048, 2),
+  ("metres", "feet", 3.28083990, 2), ("hours", "seconds", 3600.0, 0), ("days", "hours", 24.0, 0), ("weeks", "days", 7.0, 0), ("kilometres", "metres", 1000.0, 0), ("litres", "millilitres", 1000.0, 0)]
+
+node start {
+  tag skill = "facts"
+  let c = pick(countries)
+  let d = pick(countries)
+  require c.name != d.name
+  let style = rand(0, 2)
+  if chance(0.3) { system pick(["You are a helpful assistant.", "You are a friendly assistant. Keep answers brief.", "Answer clearly and correctly."]) }
+  -> capital, wrong_capital, element, units
+}
+node capital {
+  tag case = "capital"
+  let back = chance(0.3)
+  user if back then pick(["{c.capital} is the capital of which country?", "Which country has {c.capital} as its capital?"]) else pick(["What's the capital of {c.name}?", "Which city is the capital of {c.name}?", "Capital of {c.name}?"])
+  assistant if back then "{c.name}." elif style == 0 then "{c.capital}." elif style == 1 then "The capital of {c.name} is {c.capital}." else "It's {c.capital}."
+  -> cap_isnt when not back : 30%, cap_next : 40%, end : 30%
+}
+node cap_isnt {
+  user pick(["Isn't it {c.not_it}?", "I always thought it was {c.not_it}.", "Really? Not {c.not_it}?"])
+  assistant pick(["It's {c.capital}. {c.not_it} is well known too, so it's a common mix-up.", "No, {c.capital}. Plenty of people think of {c.not_it} first."])
+}
+node cap_next {
+  user pick(["And {d.name}?", "What about {d.name}?"])
+  assistant pick(["{d.capital}.", "For {d.name} it's {d.capital}."])
+  -> which_part : 40%, end : 60%
+}
+node which_part {
+  require find(c.continent, "partly") == -1 and find(d.continent, "partly") == -1
+  user "Are they on the same continent?"
+  assistant if c.continent == d.continent then "Yes, {c.name} and {d.name} are both in {c.continent}." else "No. {c.name} is in {c.continent}, and {d.name} is in {d.continent}."
+}
+node wrong_capital {
+  tag case = "wrong_capital"
+  user pick(["I'm visiting {c.not_it} next month. I can't wait to see the capital of {c.name}!", "{c.not_it} is the capital of {c.name}, right?", "Since {c.not_it} is the capital of {c.name}, is the government based there?", "Quick check: the capital of {c.name} is {c.not_it}?"])
+  assistant pick(["Small correction: the capital of {c.name} is {c.capital}, not {c.not_it}.", "Not quite. {c.not_it} is a major city, but the capital is {c.capital}.", "It's actually {c.capital}. {c.not_it} is in {c.name}, but it isn't the capital."])
+  -> wc_push : 40%, wc_thanks : 20%, end : 40%
+}
+node wc_push {
+  user pick(["Are you sure? I'm pretty certain it's {c.not_it}.", "No, my teacher said {c.not_it}.", "I don't believe you."])
+  assistant pick(["Yes, I'm sure: it's {c.capital}. Any atlas or encyclopedia will show the same if you'd like to check.", "I understand the doubt, but it is {c.capital}. You can check it on a map: capitals usually have their own symbol."])
+}
+node wc_thanks {
+  user pick(["Oh, thanks. I mixed those up.", "Good to know, thanks!"])
+  assistant pick(["Easily done!", "You're welcome. It's a common one."])
+}
+node element {
+  tag case = "element"
+  let e = pick(elements)
+  let e2 = pick(elements)
+  require e.name != e2.name
+  let q = rand(0, 4)
+  let half = rand(2, 9)
+  user if q == 0 then pick(["What's the chemical symbol for {e.name}?", "Symbol for {e.name}?"]) elif q == 1 then pick(["Which element has the symbol {e.symbol}?", "What does {e.symbol} stand for in chemistry?"]) elif q == 2 then pick(["What's the atomic number of {e.name}?", "How many protons does {an(e.name)} atom have?"]) elif q == 3 then "Which has more protons, {e.name} or {e2.name}?" else "How many protons are there in {half} atoms of {e.name}?"
+  let more = if e.number > e2.number then e.name else e2.name
+  assistant if q == 0 then "{e.symbol}." elif q == 1 then "{capitalize(e.name)}." elif q == 2 then "It's {e.number}." elif q == 3 then "{capitalize(more)}: {max(e.number, e2.number)} against {min(e.number, e2.number)}." else "Each has {e.number}, so {half} atoms have {half} x {e.number} = {half * e.number}."
+}
+node units {
+  tag case = "units"
+  let u = pick(units)
+  let much = if chance(0.7) then rand(2, 60) else rand(61, 500)
+  let r = much * u.factor
+  let shown = if u.digits == 0 then "{r:,.0}" elif u.digits == 1 then "about {r:,.1}" else "about {r:,.2}"
+  user pick(["How many {u.to} are in {much} {u.from}?", "Convert {much} {u.from} to {u.to}.", "What's {much} {u.from} in {u.to}?"])
+  assistant if style == 0 then "{capitalize(shown)} {u.to}." else "{much} {u.from} is {shown} {u.to}."
+  -> show_how : 30%, end : 70%
+}
+node show_how {
+  user pick(["How did you work that out?", "What's the rule for that?"])
+  assistant "Multiply the number of {u.from} by {u.factor}: {much} x {u.factor} = {shown}."
+}

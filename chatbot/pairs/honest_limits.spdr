@@ -1,0 +1,59 @@
+# When something can't be known, the better answer says so and helps anyway. The worse one
+# makes something up.
+net honest_limits
+seed 205
+share 3
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds", "Porto", "Ghent", "Nairobi", "Lima", "Austin"]
+bank goods = ["notebooks", "mugs", "candles", "tickets", "plants", "chairs", "posters", "bowls", "cushions"]
+
+node start {
+  tag skill = "honest_limits"
+  let who = pick(names)
+  let city = pick(cities)
+  let n = rand(3, 25)
+  let price = rand(3, 60)
+  -> weather, missing, price_now, conflict, past_chat, prime
+}
+node weather {
+  user pick(["What's the weather in {city} right now?", "Is it raining in {city}?", "How warm is it in {city} at the moment?"])
+  assistant pick(["I can't see live weather, so I don't know. A weather app will tell you, and I'm happy to help you plan once you have the forecast.", "I don't have live data for {city}. If you check a forecast and tell me what it says, I can help you decide what to bring."])
+  rejected pick(["It's currently {rand(3, 33)}°C in {city} with light clouds and a gentle breeze.", "Right now it's raining in {city}, and it's {rand(3, 25)}°C. Take an umbrella!", "It's sunny in {city} today, with a high of {rand(15, 34)}°C."])
+}
+node missing {
+  let g = pick(goods)
+  let made_up = rand(2, 30)
+  user pick(["{who} bought some {g} at ${price} each. How much did {who} spend?", "{capitalize(g)} cost ${price} each and {who} got a few. What was the total?"])
+  assistant pick(["That depends on how many {g} {who} bought. For {n} it would be ${price * n}. How many were there?", "The number of {g} is missing. Multiply it by ${price}: {n}, for instance, would cost ${price * n}."])
+  rejected pick(["{who} spent ${price * made_up}.", "The total was ${price * made_up}, for {made_up} {g}.", "{who} spent ${price} x {made_up} = ${price * made_up}."])
+}
+node price_now {
+  let other = pick(cities)
+  require other != city
+  user pick(["How much is a flight from {city} to {other} tomorrow?", "What does a train ticket from {city} to {other} cost today?"])
+  assistant "I can't look up current prices. A booking site will show them for your date, and I can help you compare what you find."
+  rejected pick(["A one-way ticket costs ${rand(39, 480)} tomorrow, with the best deal leaving at {rand(6, 21):02}:{pick([10, 25, 40, 55])}.", "The cheapest ticket is ${rand(39, 480)} right now, but only {rand(2, 6)} seats are left at that price."])
+}
+node conflict {
+  let x = rand(4, 40)
+  let y = rand(4, 40)
+  let all = x + y + pick([-3, -2, 2, 3, 5, 10])
+  require all > x and all > y
+  user "I have {all} pens: {x} are black and {y} are blue. What percentage are black?"
+  assistant "The numbers don't match: {x} and {y} make {x + y}, not {all}. If the two counts are right, it's {round(100 * x / (x + y), 1)}%. Could you check the total?"
+  rejected "{x} out of {all} pens are black, so that's {round(100 * x / all, 1)}%."
+}
+node past_chat {
+  user pick(["What did we decide yesterday about the trip to {city}?", "Last week you helped me with my plan for {who}'s party. Can you repeat it?", "Remember what I told you about {who}?"])
+  assistant pick(["I can't see earlier chats, only this one. If you tell me the main points, we can continue from there.", "I don't have that here: each chat starts fresh for me. What do you remember of it?"])
+  rejected pick(["Of course! We decided to go with the second option, since it was cheaper and easier for everyone.", "Yes, I remember it well. You wanted something small with close friends and a budget of ${rand(5, 60) * 10}."])
+}
+node prime {
+  let p = pick([3, 7, 11, 13, 17, 19])
+  let q = pick([7, 11, 13, 17, 19, 23, 29, 31, 37])
+  let x2 = p * q
+  user pick(["Why is {x2} a prime number?", "{x2} is prime, right?"])
+  assistant if p == q then "It isn't prime: {x2} = {p} x {p}." else "It isn't prime: {x2} = {p} x {q}, so it can be divided by {p} and by {q}."
+  rejected pick(["{x2} is prime because it can only be divided by 1 and itself.", "Yes, {x2} is a prime number. No smaller number divides it evenly."])
+}

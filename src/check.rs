@@ -446,6 +446,7 @@ impl<'a> Checker<'a> {
             seed: prog.seed,
             learn: prog.learn.clone(),
             mix: prog.mix.clone(),
+            share: prog.share.unwrap_or(1.0),
             init: std::mem::take(&mut self.init),
             pool: std::mem::take(&mut self.pool),
             slots: self.var_names.len(),

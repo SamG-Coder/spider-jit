@@ -1,0 +1,152 @@
+# Doing exactly what was asked with words: sorting, counting letters, picking out facts,
+# fixed formats, and changing the format afterwards.
+net text_tasks
+seed 110
+share 2
+mix case { sort: 22%, letters: 20%, extract: 24%, choose: 18%, rules: 16% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+bank tricky = ["strawberry", "mississippi", "occurrence", "banana", "parallel", "committee", "bookkeeper", "raspberry", "millennium", "possession", "accommodation", "necessary", "embarrass", "tomorrow", "cinnamon", "assessment", "referee", "coffee", "balloon", "successful", "recommend", "address", "rhythm", "pepperoni", "engineer", "refrigerator", "caterpillar", "tattoo", "aardvark", "whiteboard"]
+bank fruit = ["apple", "banana", "cherry", "fig", "grape", "kiwi", "lemon", "lime", "mango", "melon", "orange", "papaya", "peach", "pear", "plum", "quince", "raspberry", "strawberry"]
+bank animals = ["ant", "badger", "camel", "deer", "eagle", "fox", "goat", "hippo", "jaguar", "koala", "lion", "moose", "otter", "panda", "rabbit", "seal", "tiger", "whale", "yak", "zebra"]
+bank tools = ["chisel", "clamp", "drill", "file", "hammer", "level", "mallet", "pliers", "ruler", "sander", "saw", "screwdriver", "spanner", "tape measure", "vice", "wrench"]
+bank furniture = ["armchair", "bed", "bench", "bookcase", "cabinet", "desk", "dresser", "mirror", "shelf", "sofa", "stool", "table", "wardrobe"]
+bank reasons = ["to view the flat", "for a table by the window", "about the piano for sale", "to pick up the keys", "for a guitar lesson", "about the job", "to drop off the parcel", "to return the ladder"]
+
+fn listed(xs: [text]) -> text {
+  if len(xs) == 1 { return xs[0] }
+  return "{join(slice(xs, 0, len(xs) - 1), ", ")} and {xs[len(xs) - 1]}"
+}
+fn by_length(xs: [text]) -> [text] {
+  let out = [text]
+  for size in 1..=16 { for x in xs { if len(x) == size { out = append(out, x) } } }
+  return out
+}
+# style 0: commas, 1: bullets, 2: numbers, 3: JSON
+fn show(xs: [text], style: int) -> text {
+  if style == 0 { return join(xs, ", ") }
+  if style == 1 { return "- {join(xs, "\n- ")}" }
+  if style == 3 { return json(xs) }
+  let out = ""
+  for i in 0..len(xs) { out = out + (if i == 0 then "" else "\n") + "{i + 1}. {xs[i]}" }
+  return out
+}
+fn style_name(style: int) -> text { return if style == 0 then "on one line, separated by commas" elif style == 1 then "as bullet points" elif style == 3 then "as a JSON array" else "as a numbered list" }
+
+node start {
+  tag skill = "text"
+  let xs = [text]
+  let out = [text]
+  let style = rand(0, 3)
+  -> sort, letters, extract, choose, rules
+}
+
+node sort {
+  tag case = "sort"
+  let from_ = rand(0, 3)
+  let count1 = rand(4, 9)
+  xs = if from_ == 0 then sample(fruit, count1) elif from_ == 1 then sample(animals, count1) elif from_ == 2 then sample(names, count1) else sample(furniture, count1)
+  let how = rand(0, 2)
+  out = if how == 0 then sort(xs) elif how == 1 then reverse(sort(xs)) else by_length(xs)
+  let order = if how == 0 then "alphabetically" elif how == 1 then "in reverse alphabetical order" else "from the shortest word to the longest"
+  user pick(["Sort these {order}, {style_name(style)}: {join(xs, ", ")}", "Put these {order} and write them {style_name(style)}:\n{join(xs, "\n")}", "{join(xs, ", ")}\n\nSort {order}. Give me the result {style_name(style)}."])
+  assistant if style == 3 then "```json\n{show(out, 3)}\n```" else show(out, style)
+  -> restyle : 40%, drop : 30%, end : 30%
+}
+node restyle {
+  let style2 = (style + rand(1, 3)) % 4
+  user pick(["Now {style_name(style2)}, please.", "Can I have that {style_name(style2)} instead?", "Same thing, but {style_name(style2)}."])
+  assistant if style2 == 3 then "```json\n{show(out, 3)}\n```" else show(out, style2)
+}
+node drop {
+  let bye = pick(out)
+  let rest = [text]
+  for x in out { if x != bye { rest = append(rest, x) } }
+  user pick(["Leave out {bye}.", "Take {bye} off the list.", "Same list without {bye}, please."])
+  assistant if style == 3 then "```json\n{show(rest, 3)}\n```" else show(rest, style)
+}
+
+node letters {
+  tag case = "letters"
+  let w = pick(tricky)
+  # Now and then a letter that is not there at all.
+  let at = rand(0, len(w) - 1)
+  let l = if chance(0.88) then w[at] else "z"
+  let where_ = [text]
+  for i in 0..len(w) { if w[i] == l { where_ = append(where_, ordinal(i + 1)) } }
+  let c = len(where_)
+  let kind = rand(0, 2)
+  user if kind == 0 then pick(["How many {l}'s are in \"{w}\"?", "How many times does the letter {l} appear in {w}?", "Count the letter {l} in the word {w}."]) elif kind == 1 then pick(["How many letters does \"{w}\" have?", "How long is the word {w}?"]) else pick(["Spell {w} backwards.", "What is \"{w}\" in reverse?"])
+  assistant if kind == 1 then "{len(w)}: {join(split(w, ""), "-")}." elif kind == 2 then "{reverse(w)}." elif c == 0 then "None. Spelled out, it's {join(split(w, ""), "-")}, with no {l}." elif c == 1 then "One. Spelled out, it's {join(split(w, ""), "-")}, and only the {where_[0]} letter is {if contains("aefhilmnorsx", l) then "an" else "a"} {l}." else "{capitalize(words(c))}. Spelled out, it's {join(split(w, ""), "-")}: the {listed(where_)} letters are {l}."
+}
+
+node extract {
+  tag case = "extract"
+  let me = pick(names)
+  let has_day = chance(0.75)
+  let has_time = chance(0.7)
+  let has_phone = chance(0.7)
+  let month = pick(months)
+  let dd = rand(1, 28)
+  let hh = rand(8, 20)
+  let mm = pick([0, 15, 30, 45])
+  let phone = "555-{rand(1000, 9999)}"
+  let why = pick(reasons)
+  let moment = "{if has_day then " on {month} {dd}" else ""}{if has_time then " at {hh:02}:{mm:02}" else ""}"
+  let msg = "{pick(["Hi", "Hello", "Good morning"])}, this is {me}. I'd like to come by{moment} {why}.{if has_phone then pick([" You can reach me on {phone}.", " My number is {phone}."]) else ""} {pick(["Thanks!", "Best, {me}", "Let me know if that works."])}"
+  let as_json = chance(0.6)
+  user if as_json then "{pick(["Pull the details out of this message", "Extract the details from this message"])} as JSON with the keys name, date, time and phone. Use null for anything that isn't there.\n\n\"{msg}\"" else "{pick(["Who is this from and when do they want to come?", "Get me the name, date, time and phone number from this message."])}\n\n\"{msg}\""
+  let missing = [text]
+  if not has_day { missing = append(missing, "date") }
+  if not has_time { missing = append(missing, "time") }
+  if not has_phone { missing = append(missing, "phone number") }
+  let asks = [text]
+  if not has_day { asks = append(asks, "which day suits you") }
+  if not has_time { asks = append(asks, "what time you'd like to come") }
+  if not has_phone { asks = append(asks, "how I can reach you") }
+  assistant if as_json then "```json\n{{\n  \"name\": \"{me}\",\n  \"date\": {if has_day then "\"{month} {dd}\"" else "null"},\n  \"time\": {if has_time then "\"{hh:02}:{mm:02}\"" else "null"},\n  \"phone\": {if has_phone then "\"{phone}\"" else "null"}\n}}\n```" else "- Name: {me}\n- Date: {if has_day then "{month} {dd}" else "not given"}\n- Time: {if has_time then "{hh:02}:{mm:02}" else "not given"}\n- Phone: {if has_phone then phone else "not given"}"
+  -> whats_missing when len(missing) > 0 : 45%, end : 55%
+}
+node whats_missing {
+  user pick(["What do I still need to ask them?", "Write a short reply asking for what's missing.", "Is anything missing?"])
+  assistant pick(["The {listed(missing)}. You could write: \"Hi {me}, thanks for your message. Could you tell me {listed(asks)}?\"", "There's no {join(missing, " or ")} in it. A short reply: \"Hello {me}, happy to help. Please let me know {listed(asks)}.\""])
+}
+
+node choose {
+  tag case = "choose"
+  let g = rand(0, 3)
+  let count2 = rand(2, 5)
+  let thing = if g == 0 then "fruits" elif g == 1 then "animals" elif g == 2 then "tools" else "pieces of furniture"
+  # A real constraint: a longest length the words may have.
+  let most = rand(4, 7)
+  let fits = [text]
+  let all = if g == 0 then fruit elif g == 1 then animals elif g == 2 then tools else furniture
+  for x in all { if len(x) <= most { fits = append(fits, x) } }
+  require len(fits) >= count2
+  out = sort(sample(fits, count2))
+  user pick(["Name {words(count2)} {thing} with at most {most} letters, in alphabetical order, {style_name(style)}.", "Give me {words(count2)} {thing}, each no longer than {most} letters. Write them {style_name(style)} in alphabetical order, and nothing else."])
+  assistant if style == 3 then "```json\n{show(out, 3)}\n```" else show(out, style)
+  -> other when len(fits) >= count2 + 1 : 40%, end : 60%
+}
+node other {
+  let spare = [text]
+  for x in fits { if not x in out { spare = append(spare, x) } }
+  let one = pick(spare)
+  user pick(["One more, please.", "Give me one more that fits."])
+  assistant "{capitalize(one)}."
+}
+
+node rules {
+  tag case = "rules"
+  let a1 = rand(12, 99)
+  let b1 = rand(12, 99)
+  let form = rand(0, 4)
+  let r1 = a1 * b1
+  let sum1 = a1 + b1
+  let adds = chance(0.5)
+  let res = if adds then sum1 else r1
+  let q = if adds then "{a1} + {b1}" else "{a1} x {b1}"
+  user "What is {q}? {if form == 0 then pick(["Reply with the number only.", "Only the number, no words."]) elif form == 1 then pick(["Write the result in words.", "Answer in words, not digits."]) elif form == 2 then "Answer as JSON: {{\"result\": ...}}" elif form == 3 then "Put the answer in **bold** and add nothing else." else "Answer in one full sentence."}"
+  assistant if form == 0 then "{res}" elif form == 1 then capitalize(words(res)) elif form == 2 then "{{\"result\": {res}}}" elif form == 3 then "**{res}**" else (if adds then "The sum of {a1} and {b1} is {res}." else "{a1} multiplied by {b1} is {res}.")
+}

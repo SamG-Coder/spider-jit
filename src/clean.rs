@@ -17,7 +17,7 @@ fn wide(body: &str) -> u128 {
 }
 
 /// Same steps on every machine and in every version, because it decides what is in a test set.
-fn steady(s: &str, seed: u64) -> u64 {
+pub fn steady(s: &str, seed: u64) -> u64 {
     let mut h = 0xcbf29ce484222325 ^ seed.wrapping_mul(0x9E3779B97F4A7C15);
     for b in s.bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -171,7 +171,7 @@ pub struct Filter {
 }
 
 /// Whole numbers in the given shares that add up to `n`.
-fn portions(n: u64, shares: &[f64]) -> Vec<u64> {
+pub fn portions(n: u64, shares: &[f64]) -> Vec<u64> {
     let total: f64 = shares.iter().sum();
     let exact: Vec<f64> = shares.iter().map(|s| n as f64 * s / total).collect();
     let mut out: Vec<u64> = exact.iter().map(|x| x.floor() as u64).collect();

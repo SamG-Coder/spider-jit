@@ -1,0 +1,79 @@
+# Two worked solutions to the same problem. One has a single wrong step, which carries
+# through to a wrong result.
+net working_right
+seed 203
+share 4
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Noor", "Yuki", "Mateo", "Amara", "Omar", "Hana"]
+bank goods = ["notebooks", "mugs", "candles", "tickets", "plants", "chairs", "posters", "bowls"]
+fn money(c: int) -> text { return if c % 100 == 0 then "${c // 100:,}" else "${c / 100:,.2}" }
+
+node start {
+  tag skill = "working_right"
+  let who = pick(names)
+  -> shop, discount, trip, savings, area
+}
+node shop {
+  let n = rand(3, 24)
+  let price = rand(3, 40)
+  let m = rand(2, 9)
+  let price2 = rand(3, 60)
+  let two = sample(goods, 2)
+  let paid = 0
+  let t1 = n * price
+  let t2 = m * price2
+  while paid <= t1 + t2 { paid += 100 }
+  user pick(["At the market, ", "In a shop, ", ""]) + "{who} buys {n} {two[0]} at ${price} each and {m} {two[1]} at ${price2} each, and pays with ${paid:,}. How much change does {who} get?"
+  let e = pick([0, 1, 2])
+  let b1 = if e == 0 then t1 + pick([-10, 10, price, 0 - price]) else t1
+  let b2 = if e == 1 then t2 + pick([-10, 10, price2, 0 - price2]) else t2
+  let bsum = b1 + b2 + (if e == 2 then pick([-10, 10, 100]) else 0)
+  require b1 > 0 and b2 > 0 and bsum < paid
+  assistant "{capitalize(two[0])}: {n} x ${price} = ${t1:,}. {capitalize(two[1])}: {m} x ${price2} = ${t2:,}. Together ${t1 + t2:,}, so the change is ${paid:,} - ${t1 + t2:,} = **${paid - t1 - t2:,}**."
+  rejected "{capitalize(two[0])}: {n} x ${price} = ${b1:,}. {capitalize(two[1])}: {m} x ${price2} = ${b2:,}. Together ${bsum:,}, so the change is ${paid:,} - ${bsum:,} = **${paid - bsum:,}**."
+}
+node discount {
+  let cents = rand(20, 300) * 100
+  let off = pick([10, 15, 20, 25, 30, 40])
+  let more = pick([5, 10, 20])
+  let once = cents * (100 - off) // 100
+  require once * (100 - more) % 100 == 0
+  let twice = once * (100 - more) // 100
+  user pick(["{pick(["A coat", "A lamp", "A tent", "A desk", "A rucksack"])} costs {money(cents)}. It's {off}% off, and a coupon takes {more}% off the reduced price. What's the final price?", "What do I pay for something that costs {money(cents)} with {off}% off, followed by another {more}% off?"])
+  assistant "After {off}% off it costs {money(once)}. The coupon takes {more}% of {money(once)}, which is {money(once - twice)}, so you pay **{money(twice)}**."
+  rejected if chance(0.5) then "{off}% and {more}% make {off + more}%. {off + more}% off {money(cents)} is **{money(cents * (100 - off - more) // 100)}**." else "After {off}% off it costs {money(once)}. The coupon takes {more}% of {money(cents)}, which is {money(cents * more // 100)}, so you pay **{money(once - cents * more // 100)}**."
+}
+node trip {
+  let v = rand(8, 24) * 5
+  let km = rand(12, 130) * 5
+  require km * 60 % v == 0
+  let mins = km * 60 // v
+  let h = mins // 60
+  let r = mins % 60
+  # The classic slip: 2.25 hours read as 2 hours 25 minutes.
+  require r > 0 and km * 100 % v == 0
+  let after = km * 100 // v % 100
+  require after != r and after < 60
+  user pick(["How long does it take to cover {km} km at {v} km/h?", "{who} drives {km} km at {v} km/h. How long does that take?"])
+  assistant "{km} / {v} = {km / v:.2} hours. The .{after:02} is {after}/100 of an hour, or {r} minutes, so it takes **{h} {plural(h, "hour")} and {r} minutes**."
+  rejected "{km} / {v} = {km / v:.2} hours, so it takes **{h} {plural(h, "hour")} and {after} minutes**."
+}
+node savings {
+  let goal = rand(15, 160) * 10
+  let week = rand(3, 24) * 5
+  let full = goal // week
+  require goal % week != 0 and full > 2
+  let aim = pick(["a bike", "a sofa", "a camera", "a guitar", "a holiday", "a laptop"])
+  user pick(["{who} saves ${week} a week for {aim} that costs ${goal:,}. After how many weeks is there enough?", "I put away ${week} a week and want {aim} for ${goal:,}. How many weeks do I have to save?"])
+  assistant "After {full} weeks there's {full} x ${week} = ${full * week:,}, which is ${goal - full * week} short. So it takes **{full + 1} weeks**."
+  rejected "${goal:,} / ${week} = {round(goal / week, 1)}, so it takes about **{full} weeks**."
+}
+node area {
+  let w = rand(3, 25)
+  let l = rand(3, 25)
+  require w != l and w * l != 2 * (w + l)
+  let cost = rand(4, 40)
+  user pick(["A floor is {w} m by {l} m. New flooring costs ${cost} per square metre. What does it cost to cover the floor?", "My room measures {w} m by {l} m, and the carpet I like is ${cost} per square metre. How much is that altogether?", "What will it cost to tile a floor of {w} m by {l} m at ${cost} per square metre?"])
+  assistant "The area is {w} x {l} = {w * l} square metres. At ${cost} each, that's {w * l} x ${cost} = **${w * l * cost:,}**."
+  rejected "The floor measures {w} + {l} + {w} + {l} = {2 * (w + l)} metres. At ${cost} each, that's {2 * (w + l)} x ${cost} = **${2 * (w + l) * cost:,}**."
+}

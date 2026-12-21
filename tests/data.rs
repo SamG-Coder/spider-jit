@@ -21,7 +21,7 @@ fn try_run(src: &str, count: u64, threads: usize, rules: Rules) -> Result<Ran, S
             Trouble::Fault(f) => f.why,
         })?;
         let mut records = vec![];
-        let o = Options { count, threads, format, rules, bare: false };
+        let o = Options { label: String::new(), count, threads, format, rules, bare: false };
         let summary = e
             .generate(&o, &mut |l, part| {
                 records.push((l.to_string(), part));
@@ -354,4 +354,56 @@ fn filters_do_not_depend_on_threads() {
     let rules = || Rules { similar: Some(0.8), test: 0.2, ..Rules::default() };
     let one = |threads| try_run(SHOP, 800, threads, rules()).ok().unwrap().records;
     assert!(one(1) == one(7));
+}
+
+/// Runs the real program and gives back its exit code and what it said.
+fn spider(args: &[&str]) -> (i32, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_spider")).current_dir(env!("CARGO_MANIFEST_DIR")).args(args).output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn programs_blend_by_share() {
+    let dir = std::env::temp_dir().join(format!("spider-blend-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let body = |net: &str, share: &str| format!("net {net}\nseed 4\n{share}\nnode start {{ user \"{net} {{rand(1, 100000)}}\" assistant \"ok\" }}\n");
+    write("one.spdr", &body("one", ""));
+    write("three.spdr", &body("three", "share 3"));
+    let blend = |out: &str, threads: &str| {
+        let file = format!("{out}.jsonl");
+        let (code, said) = spider(&["run", &path(""), "-n", "400", "--test", "10%", "--threads", threads, "-o", &path(&file)]);
+        assert_eq!(code, 0, "{}", said);
+        let read = |p: String| std::fs::read_to_string(p).unwrap();
+        (read(path(&file)), read(path(&format!("{out}.test.jsonl"))))
+    };
+    let (train, test) = blend("a", "1");
+    let count = |t: &str, id: &str| t.lines().filter(|l| l.contains(&format!("\"id\": \"{id}-"))).count();
+    assert_eq!((count(&train, "one"), count(&train, "three")), (90, 270));
+    assert_eq!((count(&test, "one"), count(&test, "three")), (10, 30));
+    // Shuffled together, not one program after the other.
+    let first: String = train.lines().take(60).collect();
+    assert!(first.contains("\"one-") && first.contains("\"three-"));
+    assert_eq!((train, test), blend("b", "7"), "the number of threads changed the data");
+
+    write("again.spdr", &body("one", ""));
+    assert_eq!(spider(&["run", &path(""), "-n", "10", "-o", &path("c.jsonl")]).0, 2, "two nets with one name");
+    write("again.spdr", "net pair\nnode start { user \"{rand(1, 99)}\" assistant \"a\" rejected \"b\" }\n");
+    assert_eq!(spider(&["run", &path(""), "-n", "10", "-o", &path("c.jsonl")]).0, 2, "chats and pairs");
+    write("again.spdr", "net few\nnode start { user \"{rand(1, 2)}\" assistant \"a\" }\n");
+    assert_eq!(spider(&["run", &path(""), "-n", "300", "-o", &path("c.jsonl")]).0, 3, "not enough different samples");
+    assert!(!dir.join("c.jsonl").exists(), "a failed blend must not leave a file");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn chatbot_programs_run() {
+    for (folder, count) in [("chatbot", "700"), ("chatbot/pairs", "400")] {
+        let out = std::env::temp_dir().join(format!("spider-chatbot-{}-{}.jsonl", std::process::id(), count));
+        let (code, said) = spider(&["run", folder, "-n", count, "-o", out.to_str().unwrap()]);
+        assert_eq!(code, 0, "{}", said);
+        assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count().to_string(), count);
+        std::fs::remove_file(&out).unwrap();
+    }
 }

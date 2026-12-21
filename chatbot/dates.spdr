@@ -1,0 +1,121 @@
+# Calendar and clock questions. Every date is worked out from a day count.
+net dates
+seed 104
+share 2
+mix kind { weekday: 20%, between: 20%, add: 18%, deadline: 14%, zones: 16%, shift: 12% }
+
+bank months(name, days, before) = [("January", 31, 0), ("February", 28, 31), ("March", 31, 59), ("April", 30, 90), ("May", 31, 120), ("June", 30, 151),
+  ("July", 31, 181), ("August", 31, 212), ("September", 30, 243), ("October", 31, 273), ("November", 30, 304), ("December", 31, 334)]
+bank weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+bank places(name, offset) = [("London", 0), ("Accra", 0), ("Paris", 1), ("Lagos", 1), ("Cairo", 2), ("Nairobi", 3), ("Dubai", 4), ("Karachi", 5), ("Dhaka", 6), ("Bangkok", 7), ("Singapore", 8), ("Tokyo", 9), ("Brisbane", 10), ("New York", -5), ("Chicago", -6), ("Denver", -7), ("Los Angeles", -8), ("Sao Paulo", -3)]
+bank tasks = ["the report", "my tax form", "the application", "the library book", "the invoice", "the project", "my passport renewal"]
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Noor", "Yuki", "Mateo", "Amara", "Omar", "Hana"]
+
+fn leap(y: int) -> bool { return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) }
+fn length(m: int, y: int) -> int { return if m == 1 and leap(y) then 29 else months[m].days }
+# Days since 1 January of year 1.
+fn count_days(y: int, m: int, d: int) -> int {
+  let p = y - 1
+  return p * 365 + p // 4 - p // 100 + p // 400 + months[m].before + (if m > 1 and leap(y) then 1 else 0) + d - 1
+}
+fn weekday(n: int) -> text { return weekdays[n % 7] }
+# The date that is `n` days after 1 January of year 1, near year `y`.
+fn show(n: int, y: int) -> text {
+  while count_days(y, 0, 1) > n { y -= 1 }
+  while count_days(y + 1, 0, 1) <= n { y += 1 }
+  let m = 0
+  let left = n - count_days(y, 0, 1)
+  while left >= length(m, y) {
+    left -= length(m, y)
+    m += 1
+  }
+  return "{months[m].name} {left + 1}, {y}"
+}
+fn clock(t: int) -> text { return "{t // 60 % 24:02}:{t % 60:02}" }
+
+node start {
+  tag skill = "dates"
+  let y = rand(2019, 2032)
+  let m = rand(0, 11)
+  let d = rand(1, length(m, y))
+  let n = count_days(y, m, d)
+  let here = show(n, y)
+  -> weekday_of, between, add, deadline, zones, shift
+}
+node weekday_of {
+  tag kind = "weekday"
+  user pick(["What day of the week is {here}?", "Which weekday does {here} fall on?", "Is {here} a weekend?"])
+  let w = weekday(n)
+  assistant if n % 7 > 4 then pick(["{here} is a {w}, so it falls on the weekend.", "It's a {w}."]) else pick(["{here} is a {w}, a weekday.", "It's a {w}, so not at the weekend."])
+  -> next_day : 40%, end : 60%
+}
+node next_day {
+  let k = rand(2, 60)
+  user pick(["And {k} days later?", "What about {k} days after that?"])
+  assistant "{k} days later is {show(n + k, y)}, a {weekday(n + k)}."
+}
+node between {
+  tag kind = "between"
+  let gap = rand(5, 400)
+  let there = show(n + gap, y)
+  user pick(["How many days are there from {here} to {there}?", "How long is it from {here} until {there}, in days?", "Count the days between {here} and {there}."])
+  let weeks = gap // 7
+  let rest = gap % 7
+  assistant if weeks == 0 then "{gap} days." elif rest == 0 then "{gap} days, which is exactly {weeks} {plural(weeks, "week")}." else pick(["{gap} days, or {weeks} {plural(weeks, "week")} and {rest} {plural(rest, "day")}.", "There are {gap} days from {here} to {there}. That's {weeks} {plural(weeks, "week")} and {rest} {plural(rest, "day")}."])
+  -> leap_note when leap(y) and n <= count_days(y, 1, 29) and n + gap > count_days(y, 1, 29) : 60%, end : 40%
+}
+node leap_note {
+  user pick(["Did you count February 29?", "Does that include the leap day?"])
+  assistant "Yes. {y} is a leap year, and February 29 lies between the two dates, so it's included."
+}
+node add {
+  tag kind = "add"
+  let k = rand(3, 200)
+  let back = chance(0.35)
+  let to = if back then n - k else n + k
+  user if back then pick(["What date was {k} days before {here}?", "Which date is {k} days earlier than {here}?"]) else pick(["What date is {k} days after {here}?", "If I start on {here}, what's the date {k} days later?", "{here} plus {k} days is what date?"])
+  assistant pick(["{show(to, y)}, a {weekday(to)}.", "That's {show(to, y)}, which is a {weekday(to)}."])
+}
+node deadline {
+  tag kind = "deadline"
+  let k = rand(2, 45)
+  let task = pick(tasks)
+  let due = n + k
+  let pace = rand(2, 9)
+  let total = pace * k
+  system "Today is {weekday(n)}, {here}."
+  user pick(["I have to hand in {task} by {show(due, y)}. How many days do I have left?", "The deadline for {task} is {show(due, y)}. How long is that from now?"])
+  assistant pick(["You have {k} days: {show(due, y)} is a {weekday(due)}.", "{k} days from today. It falls on a {weekday(due)}."])
+  -> pace_ask when task in ["the report", "the application", "the project"] : 60%, end : 40%
+}
+node pace_ask {
+  user "It's {total} pages of work. How many is that a day?"
+  assistant "{total} / {k} = {pace} pages a day, if you work every day including {if k > 6 then "weekends" else "the last one"}."
+}
+node zones {
+  tag kind = "zones"
+  let a = pick(places)
+  let b = pick(places)
+  require a.name != b.name and a.offset != b.offset
+  let t = rand(0, 95) * 15
+  let diff = b.offset - a.offset
+  let there_t = t + diff * 60
+  system "Time differences from London (standard time, no daylight saving): {a.name} {if a.offset < 0 then "" else "+"}{a.offset}h, {b.name} {if b.offset < 0 then "" else "+"}{b.offset}h."
+  user pick(["If it's {clock(t)} in {a.name}, what time is it in {b.name}?", "My call is at {clock(t)} {a.name} time. When is that in {b.name}?"])
+  let note = if there_t < 0 then ", the day before" elif there_t >= 1440 then ", the next day" else ""
+  assistant "{b.name} is {abs(diff)} {plural(abs(diff), "hour")} {if diff > 0 then "ahead of" else "behind"} {a.name}, so it's {clock((there_t + 1440) % 1440)}{note}."
+}
+node shift {
+  tag kind = "shift"
+  let who = pick(names)
+  let from = rand(24, 88) * 15
+  let mins = rand(12, 40) * 15
+  let pause = pick([0, 30, 45, 60])
+  let till = from + mins + pause
+  user if pause > 0 then "{who} starts work at {clock(from)} and finishes at {clock(till)}{if till >= 1440 then " the next morning" else ""}, with a {pause}-minute unpaid break. How many hours is that paid?" else "{who} starts at {clock(from)} and works until {clock(till)}{if till >= 1440 then " the next morning" else ""}. How many hours is that?"
+  let h = mins // 60
+  let r = mins % 60
+  let whole = if r == 0 then "{h} hours" else "{h} hours and {r} minutes"
+  let span = mins + pause
+  assistant if pause > 0 then "From {clock(from)} to {clock(till)} is {span // 60} hours{if span % 60 > 0 then " and {span % 60} minutes" else ""}. Minus the {pause}-minute break, that's **{whole}**{if r > 0 then " ({mins / 60} hours)" else ""}." else "That's **{whole}**{if r > 0 then ", or {mins / 60} hours" else ""}."
+}

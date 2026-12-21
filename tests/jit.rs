@@ -135,7 +135,7 @@ fn run(expr: &str) -> Option<String> {
     let m = spider::compile_source(&src).unwrap_or_else(|d| panic!("{}\n{}", src, d[0].render("t", &src)));
     let e = Engine::new(m, 1).unwrap_or_else(|_| panic!("did not build: {}", src));
     let mut got = None;
-    let o = Options { count: 1, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
+    let o = Options { label: String::new(), count: 1, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
     let s = e
         .generate(&o, &mut |l, _| {
             let at = l.find("\"content\": \"").unwrap() + 12;
@@ -289,7 +289,7 @@ fn learning_reaches_target_shares() {
              node c { let k = \"c\" -> out }
              node out { assistant k tag k = k reward 3 * rarity(k, if k == \"a\" then 0.2 else 0.4) }",
         );
-        let o = Options { count: 20000, threads: 4, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
+        let o = Options { label: String::new(), count: 20000, threads: 4, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
         let s = e.generate(&o, &mut |_, _| Ok(())).unwrap();
         let share = |k: &str| s.tags.tags["k"][&format!("\"{}\"", k)] as f64 / 20000.0;
         assert!((share("a") - 0.2).abs() < 0.06, "a {}", share("a"));
@@ -308,7 +308,7 @@ fn learning_never_starves_a_branch() {
             s.spawn(move || {
                 on_big_stack(|| {
                     let e = Engine::new(spider::compile_source(src).unwrap(), seed).unwrap_or_else(|_| panic!());
-                    let o = Options { count: 8000, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
+                    let o = Options { label: String::new(), count: 8000, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
                     let s = e.generate(&o, &mut |_, _| Ok(())).unwrap();
                     let kinds = &s.tags.tags["kind"];
                     assert_eq!(kinds.len(), 4, "seed {}: {:?}", seed, kinds);

@@ -19,7 +19,7 @@ fn try_run(src: &str, count: u64, threads: usize) -> Result<Ran, String> {
             Trouble::Fault(f) => format!("practice fault line {}: {}", f.line, f.why),
         })?;
         let mut records = vec![];
-        let o = Options { count, threads, format, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
+        let o = Options { label: String::new(), count, threads, format, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
         let summary = e
             .generate(&o, &mut |l, _| {
                 records.push(l.to_string());

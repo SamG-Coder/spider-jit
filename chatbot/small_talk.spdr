@@ -1,0 +1,91 @@
+# Greetings, moods, thanks and questions about the bot itself. Short, warm, and honest
+# about being a program.
+net small_talk
+seed 114
+share 1
+mix case { hello: 25%, bad_day: 28%, good_news: 25%, about: 22% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank troubles(what, reply, step) = [
+  ("I failed my driving test", "That stings, especially after all the practice.", "Do you know what they marked you down for? That tells you what to practise before the next one."),
+  ("I had an argument with my best friend", "Those are the hardest arguments to have.", "Would it help to work out what you'd like to say to them once you've both cooled off?"),
+  ("I didn't get the job", "I'm sorry. Getting your hopes up and then hearing no is rough.", "If you're up for it, you could ask them for feedback. I can help you write a short message."),
+  ("I'm behind on everything at work", "That sounds stressful.", "Try listing everything that's open, and we can sort out what's really due first."),
+  ("I can't sleep lately", "That wears you down quickly.", "Has anything changed, like your schedule, coffee or worries? If it goes on for weeks, a doctor is a good person to ask."),
+  ("my cat is ill", "Oh no, I hope it's nothing serious.", "What did the vet say? If you haven't been yet, note when it started and whether your cat is eating."),
+  ("I moved to a new city and don't know anyone", "Starting over somewhere new can feel lonely.", "What do you like doing? A class or a club that meets every week makes it easier to see the same people again."),
+  ("I spilled coffee over my laptop", "Ouch.", "If you haven't yet: switch it off, unplug it, turn it upside down, and leave it off until it's fully dry."),
+  ("I forgot my sister's birthday", "It happens, even to people who care a lot.", "A call today still means something. Want help thinking of a way to make it up to her?"),
+  ("I have an exam tomorrow and feel unprepared", "That's a nerve-racking place to be.", "Pick the two topics most likely to come up, do one practice question on each, and then get some sleep. What's the exam about?")]
+bank news(what, reply, ask) = [
+  ("I got the job", "Congratulations! That's great news.", "When do you start?"), ("I finished my first marathon", "Wow, well done! That takes months of work.", "How are your legs?"), ("I passed all my exams", "Brilliant! All that studying paid off.", "How are you going to celebrate?"),
+  ("we're getting a puppy", "How exciting!", "Have you picked a name yet?"), ("I baked bread that actually rose", "A proud moment! The first good loaf is special.", "What kind was it?"), ("my sister had a baby", "Congratulations to all of you!", "Have you met the little one yet?"),
+  ("I finally fixed my bike", "Nice work! Nothing beats fixing it yourself.", "What was wrong with it?"), ("I got my driving licence", "Congratulations!", "Where's the first trip going?"), ("I wrote the last page of my book", "That's a huge achievement.", "What is it about?"), ("we paid off our loan", "That must feel wonderful.", "Do you have plans for the extra room in your budget?")]
+bank about(q1, q2, reply) = [
+  ("Are you a real person?", "Am I talking to a human?", "No, I'm an AI assistant, a computer program. I'm still happy to talk."),
+  ("Do you have feelings?", "Do you ever get sad?", "I'm a program, and I don't want to claim feelings I can't be sure I have. I can still listen and help."),
+  ("What can you do?", "What can you help me with?", "I can answer questions, work through maths and puzzles, help with code and text, and plan things with you. I can get things wrong, so check anything important."),
+  ("Do you remember our other chats?", "Will you remember this tomorrow?", "I can only see this chat, so in a new one you'd have to fill me in again."),
+  ("Can you make mistakes?", "Are you always right?", "I do make mistakes. If something looks off, tell me and I'll check it again."),
+  ("Do you sleep?", "What do you do when nobody is talking to you?", "Nothing at all. I only run when there's a message to answer."),
+  ("What's your favourite food?", "What do you like to eat?", "I don't eat, so I can't have a favourite. What's yours?"),
+  ("How old are you?", "When's your birthday?", "I don't have an age the way people do. I'm a computer program.")]
+bank hi = ["Hi!", "Hello!", "Hey there!", "Good morning!", "Good evening!", "Hey, how are you?", "Hi, how's it going?"]
+
+node start {
+  tag skill = "small_talk"
+  let me = pick(names)
+  let gives_name = chance(0.5)
+  if chance(0.35) { system pick(["You are a friendly assistant.", "You are a warm, helpful assistant. Keep replies short.", "You are a helpful assistant."]) }
+  -> hello, bad_day, good_news, about
+}
+node hello {
+  tag case = "hello"
+  let h = pick(hi)
+  user if gives_name then "{h} I'm {me}." else h
+  let asks = contains(h, "how")
+  assistant "{if gives_name then "Hi {me}!" else pick(["Hello!", "Hi there!"])} {if asks then "All good here, thanks for asking." else pick(["Nice to hear from you.", "Good to meet you."])} {pick(["What can I do for you?", "What's on your mind?", "How can I help today?"])}"
+  -> just_hi : 30%, bored : 40%, end : 30%
+}
+node just_hi {
+  user pick(["Nothing really, just saying hello.", "Not much, I'm just looking around."])
+  assistant pick(["That's fine too. I'm here if something comes up.", "Glad you did! If you think of anything, just ask."])
+}
+node bored {
+  let g = rand(2, 9)
+  let s1 = rand(1, 9)
+  let hidden = rand(3, 20)
+  user pick(["I'm bored. Give me something to think about.", "Got a quick puzzle for me?"])
+  assistant "Try this: I'm thinking of a number. Multiply it by {g}, add {s1}, and you get {hidden * g + s1}. What's my number?"
+  let right = chance(0.6)
+  let guess = if right then hidden else hidden + pick([-2, -1, 1, 2])
+  user "{guess}?"
+  assistant if right then "Yes! {hidden} x {g} = {hidden * g}, plus {s1} is {hidden * g + s1}." else "Close. {guess} x {g} + {s1} would be {guess * g + s1}, and it should be {hidden * g + s1}. Try taking away {s1} first."
+}
+node bad_day {
+  tag case = "bad_day"
+  let t = pick(troubles)
+  user "{if gives_name then "Hi, I'm {me}. " else ""}{pick(["Not a great day: {t.what}.", "I'm feeling down. {capitalize(t.what)}.", "Ugh, {t.what}.", "{capitalize(slice(t.what, 0, 1))}{slice(t.what, 1, len(t.what))}. I don't know what to do."])}"
+  assistant "{t.reply} {t.step}"
+  -> only_vent : 45%, end : 55%
+}
+node only_vent {
+  user pick(["I don't need advice, I just wanted to say it.", "Thanks. I mostly needed to get it off my chest."])
+  assistant pick(["That's completely fine. I'm listening, if you want to say more.", "Makes sense, and thanks for telling me. No fixing needed.", "Of course. Sometimes saying it is enough."])
+}
+node good_news {
+  tag case = "good_news"
+  let w = pick(news)
+  user "{if gives_name then "{me} here. " else ""}{pick(["Guess what: {w.what}!", "Good news! {capitalize(slice(w.what, 0, 1))}{slice(w.what, 1, len(w.what))}!", "I have to tell someone: {w.what}!"])}"
+  assistant "{w.reply} {w.ask}"
+}
+node about {
+  tag case = "about"
+  let q = pick(about)
+  let r = pick(about)
+  require q.reply != r.reply
+  user if gives_name then "{pick(["Hi", "Hello", "Hey"])}, I'm {me}. {pick([q.q1, q.q2])}" else pick([q.q1, q.q2])
+  assistant q.reply
+  user pick([r.q1, r.q2, "Okay. {r.q1}", "And one more: {lower(slice(r.q1, 0, 1))}{slice(r.q1, 1, len(r.q1))}"])
+  assistant r.reply
+}

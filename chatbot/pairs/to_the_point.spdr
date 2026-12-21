@@ -1,0 +1,48 @@
+# The better answer is direct. The worse one is just as correct, but padded with praise,
+# a repeat of the question, empty warnings and closing offers.
+net to_the_point
+seed 202
+share 2
+
+bank ideas(question, answer) = [
+  ("Why is the sky blue?", "Air scatters blue light from the sun more than red light, so blue reaches us from every direction."), ("Why do we have seasons?", "The Earth's axis is tilted, so each half gets more direct sunlight for part of the year."),
+  ("Why does ice float?", "Water expands when it freezes, so ice is less dense than liquid water."), ("What causes tides?", "Mostly the moon's gravity, which pulls on the oceans while the Earth turns underneath."), ("Why does bread rise?", "Yeast eats sugars in the dough and gives off gas, which gets trapped as bubbles."),
+  ("What is inflation?", "It's a general rise in prices, so the same money buys less over time."), ("Why do onions make you cry?", "Cutting them releases a gas that irritates your eyes, and tears wash it away."), ("Why is the sea salty?", "Rivers carry dissolved minerals into it, and the salt stays behind when water evaporates."),
+  ("How do planes stay up?", "Their wings push air downwards as they move forward, and the air pushes the wings up in return."), ("What is a leap year for?", "It keeps the calendar in step with the Earth's trip around the sun, which takes about 365 and a quarter days."),
+  ("How does a rainbow form?", "Raindrops bend sunlight and reflect it back, splitting it into its colours."), ("How do vaccines work?", "They show your immune system a harmless piece or copy of a germ, so it can react quickly if the real one arrives."),
+  ("How does a microwave heat food?", "It sends out waves that make the water molecules in food move faster, and that movement is heat."), ("Why do leaves change colour in autumn?", "Trees break down their green chlorophyll, and the yellow and orange that were hidden start to show.")]
+bank praise = ["What a great question!", "That's a fascinating topic!", "Absolutely! I'd be delighted to help you with that.", "Great question, and thank you for asking!", "Certainly! I can definitely help with this."]
+bank filler = ["Before we begin, it's worth noting that this is something many people wonder about.", "This is an important topic, and there are many aspects to consider.", "Let's dive in and explore this together, step by step.", "To answer this properly, we first have to look at the question itself."]
+bank closing = ["I hope this helps! Please don't hesitate to reach out if you have any other questions.", "If you'd like to know more, just let me know, and I'd be more than happy to help!", "Remember, there's no such thing as a silly question. Feel free to ask me anything else!", "It's always a good idea to double-check with other sources and consult a professional if needed."]
+
+node start {
+  tag skill = "to_the_point"
+  let q = ""
+  let core = ""
+  -> idea : 40%, sum_ : 30%, days : 30%
+}
+node idea { let i = pick(ideas)  q = i.question  core = i.answer  -> pair }
+node sum_ {
+  let a = rand(12, 400)
+  let b = rand(3, 90)
+  let op = rand(0, 2)
+  q = if op == 0 then pick(["What's {a} x {b}?", "How much is {a} times {b}?"]) elif op == 1 then pick(["What's {a} + {b}?", "Can you add {a} + {b}?", "I need the sum {a} + {b}."]) else pick(["What's {a} - {b}?", "Can you work out {a} - {b}?", "{a} - {b} is what?"])
+  core = if op == 0 then "{a} x {b} = {a * b}." elif op == 1 then "{a} + {b} = {a + b}." else "{a} - {b} = {a - b}."
+  -> pair
+}
+node days {
+  let w = rand(2, 60)
+  let kind = rand(0, 2)
+  q = if kind == 0 then "How many days are {w} weeks?" elif kind == 1 then "How many minutes are {w} hours?" else "How many hours are {w} days?"
+  core = if kind == 0 then "{w} weeks are {w * 7} days." elif kind == 1 then "{w} hours are {w * 60:,} minutes." else "{w} days are {w * 24:,} hours."
+  -> pair
+}
+node pair {
+  user pick(["{q}", "{pick(["Hi!", "Hey.", "Quick question:"])} {q}", "{q} {pick(["Thanks!", "Thank you."])}"])
+  assistant core
+  let shape = rand(0, 3)
+  let p = pick(praise)
+  let f = pick(filler)
+  let c = pick(closing)
+  rejected if shape == 0 then "{p} {f} {core} {c}" elif shape == 1 then "{p} You're asking: \"{q}\"\n\n{core}\n\n{c}" elif shape == 2 then "{f} {core} So, in short: {core} {c}" else "{p}\n\n{f}\n\n{core}\n\n{c}"
+}

@@ -1,0 +1,367 @@
+# Coding help. The broken program and the repaired one both run, so what the user sees,
+# what they wanted and what the fix prints are all true.
+net code_help
+seed 108
+share 3
+mix case { bug: 45%, write: 30%, trace: 25% }
+
+bank words1 = ["banana", "lantern", "coconut", "pepper", "balloon", "kitten", "window", "harbour", "cinnamon", "umbrella", "notebook", "mountain"]
+
+fn quote(t: text) -> text { return replace(trim(t), "\n", ", ") }
+
+node start {
+  tag skill = "code"
+  let bad = ""
+  let good = ""
+  let got = ""
+  let want = ""
+  let steps = ""
+  let aim = ""
+  let why = ""
+  let topic = ""
+  let lang = "python"
+  let xs = sample(range(1, 40), rand(4, 7))
+  let k = rand(2, 6)
+  let limit = pick(xs)
+  let word = pick(words1)
+  let letter = pick(["a", "e", "n", "t", "o", "l"])
+  name nums = pick(["nums", "numbers", "values", "data"])
+  name total = pick(["total", "result", "acc"])
+  name best = pick(["best", "largest", "top"])
+  name x = pick(["x", "n", "value"])
+  require k != limit
+  -> bug, write, trace
+}
+
+node bug {
+  tag case = "bug"
+  -> b_last : 1, b_reset : 1, b_max : 1, b_edge : 1, b_whole : 1, b_replace : 1, b_first : 1, b_js_last : 1, b_js_edge : 1
+}
+node b_last {
+  topic = "loop bounds"
+  aim = "add up every number in the list"
+  mirror python (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for i in 0..len(nums) - 1 { total += nums[i] }
+    print(total)
+  }
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for i in 0..len(nums) { total += nums[i] }
+    print(total)
+  }
+  why = "`range` already stops before its end value, so subtracting 1 skips the last number, {xs[len(xs) - 1]}. Loop over the full length instead"
+  -> ask_bug
+}
+node b_reset {
+  topic = "reset in loop"
+  aim = "count how many numbers are above {limit}"
+  mirror python (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      total = 0
+      if x > limit { total += 1 }
+    }
+    print(total)
+  }
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      if x > limit { total += 1 }
+    }
+    print(total)
+  }
+  why = "the counter is set back to 0 on every pass, so only the last number counts. Set it once, before the loop"
+  -> ask_bug
+}
+node b_max {
+  topic = "wrong start value"
+  let below = [int]
+  for v in xs { below = append(below, 0 - v) }
+  aim = "find the largest number"
+  mirror python (code: bad, out: got) {
+    let nums = below
+    let best = 0
+    for x in nums {
+      if x > best { best = x }
+    }
+    print(best)
+  }
+  mirror python (code: good, out: want) {
+    let nums = below
+    let best = nums[0]
+    for x in nums {
+      if x > best { best = x }
+    }
+    print(best)
+  }
+  why = "the search starts at 0, and every number in the list is negative, so nothing ever beats it. Start from the first number instead"
+  -> ask_bug
+}
+node b_edge {
+  topic = "comparison"
+  aim = "add up the numbers that are {limit} or more"
+  mirror python (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      if x > limit { total += x }
+    }
+    print(total)
+  }
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      if x >= limit { total += x }
+    }
+    print(total)
+  }
+  why = "`>` leaves out {limit} itself, and {limit} is in the list. \"{limit} or more\" needs `>=`"
+  -> ask_bug
+}
+node b_whole {
+  topic = "whole division"
+  aim = "print the exact average"
+  require sum(xs) % len(xs) != 0 and sum(xs) * 100 % len(xs) == 0
+  mirror python (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for x in nums { total += x }
+    print(total // len(nums))
+  }
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for x in nums { total += x }
+    print(total / len(nums))
+  }
+  why = "`//` drops everything after the decimal point. Use `/` to keep it"
+  -> ask_bug
+}
+node b_replace {
+  topic = "overwriting"
+  aim = "count the letter \"{letter}\" in \"{word}\""
+  mirror python (code: bad, out: got) {
+    let text1 = word
+    let total = 0
+    for i in 0..len(text1) {
+      if text1[i] == letter { total = 1 }
+    }
+    print(total)
+  }
+  mirror python (code: good, out: want) {
+    let text1 = word
+    let total = 0
+    for i in 0..len(text1) {
+      if text1[i] == letter { total += 1 }
+    }
+    print(total)
+  }
+  why = "`= 1` sets the counter to 1 each time instead of adding to it, so it never gets past 1. Use `+= 1`"
+  -> ask_bug
+}
+node b_first {
+  topic = "early stop"
+  aim = "add up the numbers divisible by {k}"
+  mirror python (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      if x % k == 0 {
+        total += x
+        break
+      }
+    }
+    print(total)
+  }
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for x in nums {
+      if x % k == 0 { total += x }
+    }
+    print(total)
+  }
+  why = "`break` ends the whole loop at the first match, so later matches are never added. Remove it"
+  -> ask_bug
+}
+node b_js_last {
+  topic = "loop bounds"
+  lang = "javascript"
+  aim = "add up every number in the array"
+  mirror javascript (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for i in 1..len(nums) { total += nums[i] }
+    print(total)
+  }
+  mirror javascript (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for i in 0..len(nums) { total += nums[i] }
+    print(total)
+  }
+  why = "arrays start at index 0, but the loop starts at 1, so the first number, {xs[0]}, is never added. Start at 0"
+  -> ask_bug
+}
+node b_js_edge {
+  topic = "comparison"
+  lang = "javascript"
+  aim = "count the numbers up to and including {limit}"
+  mirror javascript (code: bad, out: got) {
+    let nums = xs
+    let total = 0
+    for i in 0..len(nums) {
+      if nums[i] < limit { total += 1 }
+    }
+    print(total)
+  }
+  mirror javascript (code: good, out: want) {
+    let nums = xs
+    let total = 0
+    for i in 0..len(nums) {
+      if nums[i] <= limit { total += 1 }
+    }
+    print(total)
+  }
+  why = "`<` leaves out {limit} itself. \"Up to and including\" needs `<=`"
+  -> ask_bug
+}
+node ask_bug {
+  tag topic = topic
+  require got != want
+  user pick(["This should {aim}, but it prints {quote(got)} and I expected {quote(want)}. What's wrong?\n\n```{lang}\n{bad}```", "```{lang}\n{bad}```\n\nWhy does this print {quote(got)}? It's supposed to {aim}.", "Can you find the bug? I'm trying to {aim}.\n\n```{lang}\n{bad}```"])
+  assistant "{pick(["The problem:", "Here's the bug:", "Found it:"])} {why}.\n\n```{lang}\n{good}```\n\n{pick(["Now it prints {quote(want)} instead of {quote(got)}.", "With that change the output is {quote(want)}; before, it was {quote(got)}."])}"
+  -> learn_more : 25%, end : 75%
+}
+node learn_more {
+  user pick(["Thanks. Is there a way to spot this sooner next time?", "How could I have caught that myself?"])
+  assistant "Try the code on a tiny input whose answer you know, and print the running value inside the loop. {if topic == "loop bounds" then "For loops, check the first and last element: that's where mistakes in the bounds show up." elif topic == "comparison" then "For comparisons, always test a value that sits exactly on the limit." elif topic == "wrong start value" then "For searches, include a case where every number is negative." elif topic == "whole division" then "For averages, pick numbers that don't divide evenly." else "Here, two matching elements would have been enough to show the counter going wrong."}"
+}
+
+node write {
+  tag case = "write"
+  -> w_multiples, w_vowels, w_digits, w_collatz, w_above
+}
+node w_multiples {
+  topic = "sum of multiples"
+  let top = rand(3, 20) * 10
+  aim = "adds up all multiples of {k} below {top}"
+  mirror python (code: good, out: want) {
+    let total = 0
+    for i in 1..top {
+      if i % k == 0 { total += i }
+    }
+    print(total)
+  }
+  why = "It goes through 1 to {top - 1} and keeps the numbers that {k} divides without a remainder"
+  -> ask_write
+}
+node w_vowels {
+  topic = "count vowels"
+  aim = "counts the vowels in \"{word}\""
+  mirror python (code: good, out: want) {
+    let text1 = word
+    let total = 0
+    for i in 0..len(text1) {
+      if contains("aeiou", text1[i]) { total += 1 }
+    }
+    print(total)
+  }
+  why = "Each letter is checked against the five vowels"
+  -> ask_write
+}
+node w_digits {
+  topic = "sum of digits"
+  let big = rand(1000, 999999)
+  aim = "adds up the digits of {big}"
+  mirror python (code: good, out: want) {
+    let left = big
+    let total = 0
+    while left > 0 {
+      total += left % 10
+      left = left // 10
+    }
+    print(total)
+  }
+  why = "`% 10` takes the last digit and `// 10` removes it, until nothing is left"
+  -> ask_write
+}
+node w_collatz {
+  topic = "count steps"
+  let from = rand(3, 60)
+  aim = "starts at {from}, halves even numbers, turns odd ones into 3n + 1, and counts the steps until it reaches 1"
+  mirror python (code: good, out: want) {
+    let left = from
+    let total = 0
+    while left != 1 {
+      if left % 2 == 0 { left = left // 2 } else { left = 3 * left + 1 }
+      total += 1
+    }
+    print(total)
+  }
+  why = "The loop runs until the value is 1 and adds one step each time"
+  -> ask_write
+}
+node w_above {
+  topic = "filter a list"
+  aim = "goes through {xs} and prints the numbers above {limit}, then how many there are"
+  mirror python (code: good, out: want) {
+    let nums = xs
+    let kept = [int]
+    for x in nums {
+      if x > limit { kept = append(kept, x) }
+    }
+    print(kept, len(kept))
+  }
+  why = "Matching numbers go into a second list, so the original stays as it is"
+  -> ask_write
+}
+node ask_write {
+  tag topic = topic
+  user pick(["Write a Python program that {aim}.", "Can you write some Python that {aim}?", "I need a short Python script that {aim}. Keep it simple."])
+  assistant "```python\n{good}```\n\n{why}. Running it prints `{quote(want)}`."
+}
+
+node trace {
+  tag case = "trace"
+  -> t_loop, t_while
+}
+node t_loop {
+  topic = "trace a loop"
+  let few = slice(xs, 0, 4)
+  mirror python (code: good, out: want, steps: steps) {
+    let nums = few
+    let total = 0
+    for x in nums {
+      if x % 2 == 0 { total += x } else { total -= k }
+    }
+    print(total)
+  }
+  -> ask_trace
+}
+node t_while {
+  topic = "trace a loop"
+  let end_at = rand(15, 60)
+  mirror python (code: good, out: want, steps: steps) {
+    let total = 0
+    let x = 1
+    while total < end_at {
+      total += x * k
+      x += 1
+    }
+    print(total, x)
+  }
+  -> ask_trace
+}
+node ask_trace {
+  tag topic = topic
+  require len(steps) < 900
+  user pick(["What does this print?", "Can you walk me through this code?", "I don't get what this does. What's the output?"]) + "\n\n```python\n{good}```"
+  assistant "Step by step:\n\n{steps}\nSo it prints `{quote(want)}`."
+}

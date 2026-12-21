@@ -55,6 +55,7 @@ Order never matters: anything may refer to anything declared later. `#` starts a
 | `seed 42` | same seed, same data |
 | `learn 50000` | practise for this many pulses first (see Learning) |
 | `mix kind { easy: 60%, hard: 40% }` | exact shares of the finished data (see Exact shares) |
+| `share 3` | this program's weight when several are blended (see Many programs); 1 if left out |
 | `const MAX = 10` | a fixed value |
 | `bank names = ["Ava", "Tom"]` | a fixed list |
 | `bank goods(name, price) = [("mug", 5), ("lamp", 20)]` | a table; `let g = pick(goods)` then `g.name`, `g.price` |
@@ -315,6 +316,20 @@ most first. A range may use earlier unknowns, as `b` does here.
 to them all the way through the file. `mix kind { easy, hard }` means equal shares. Samples over their
 share are made and thrown away, so when the summary shows a big `over_share`, raise the shares of
 the scarce kinds' links as well. Values that are not listed never appear.
+
+## Many programs, one dataset
+
+`spider run chatbot -n 50000 --test 5% -o out/chat.jsonl` runs every `.spdr` file in the folder `chatbot`
+(not in folders inside it) and shuffles their samples into one file. Files can be named one by one too:
+`spider run a.spdr b.spdr -n 1000 -o out.jsonl`.
+
+- Write one program per skill. Each `-n` is divided by the programs' `share`: 3 gets three times as
+  much as 1. A `mix` inside a program still holds.
+- The programs need different `net` names; the name goes in front of each record's `id`.
+- Every record of a program carries that program's tools, so different sets of tools belong in
+  different programs.
+- Chats and preference pairs don't go in one file. Keep them in separate folders.
+- If one program can't make enough different samples, nothing is written and the summary says why.
 
 ## Clean data and test sets
 

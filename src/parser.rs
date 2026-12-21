@@ -12,7 +12,7 @@ const RESERVED: &[&str] = &[
     "continue", "fn", "node", "neuron", "layer", "bank", "const", "when", "net",
 ];
 
-const TOP_WORDS: &[&str] = &["net", "seed", "learn", "mix", "const", "bank", "neuron", "layer", "fn", "tool", "node"];
+const TOP_WORDS: &[&str] = &["net", "seed", "learn", "mix", "share", "const", "bank", "neuron", "layer", "fn", "tool", "node"];
 
 struct Parser {
     toks: Vec<Token>,
@@ -153,6 +153,14 @@ impl Parser {
             "learn" => {
                 self.next();
                 prog.learn = Some(self.learn(pos)?);
+            }
+            "share" => {
+                self.next();
+                prog.share = Some(match self.next() {
+                    Tok::Int(n) if n > 0 => n as f64,
+                    Tok::Real(x) if x > 0.0 => x,
+                    _ => return Err(Diag::error(pos, "a share must be a number above 0").hint("share 3")),
+                });
             }
             "mix" => {
                 self.next();

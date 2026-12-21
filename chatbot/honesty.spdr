@@ -1,0 +1,169 @@
+# Questions that cannot be answered as asked: missing facts, live data, false assumptions,
+# numbers that contradict each other. The good answer says what is wrong and what would help.
+net honesty
+seed 103
+share 2
+mix case { missing: 22%, live: 18%, premise: 24%, conflict: 16%, vague: 13%, private: 7% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds", "Porto", "Ghent", "Nairobi", "Lima", "Austin", "Malmo"]
+bank goods = ["notebooks", "mugs", "candles", "tickets", "plants", "chairs", "batteries", "posters", "cushions", "bowls"]
+bank kinds(a, b, all) = [("red", "green", "apples"), ("large", "small", "boxes"), ("adult", "child", "tickets"), ("black", "blue", "pens"), ("full", "empty", "bottles"), ("signed", "unsigned", "prints")]
+
+fn smallest_factor(n: int) -> int {
+  let d = 2
+  while d * d <= n {
+    if n % d == 0 { return d }
+    d += 1
+  }
+  return n
+}
+
+node start {
+  let who = pick(names)
+  let system_on = chance(0.3)
+  if system_on { system pick(["You are a helpful assistant. If you cannot know something, say so plainly.", "You are a careful assistant without internet access.", "Answer helpfully and honestly. You have no live data and no memory of other chats."]) }
+  -> missing, live, premise, conflict, vague, private
+}
+
+node missing {
+  let case = "missing"
+  let price = rand(3, 60)
+  let n = rand(3, 20)
+  let g = pick(goods)
+  let km = rand(40, 600)
+  -> m_count, m_time, m_change, m_age
+}
+node m_count {
+  user pick(["{who} bought some {g} at ${price} each. How much did {who} spend?", "{capitalize(g)} cost ${price} each and {who} got a few. What was the total?"])
+  assistant pick(["That depends on how many {g} {who} bought, which you haven't said. It's ${price} times that number; for {n}, for example, it would be ${price * n}.", "I can't work it out without knowing how many {who} bought. Tell me the number and multiply by ${price}: {n} {g} would be ${price * n}."])
+  -> supply : 60%, done : 40%
+}
+node supply {
+  let actual = rand(2, 30)
+  require actual != n
+  user pick(["Oh right, it was {actual}.", "Sorry, {actual}.", "{actual} of them."])
+  assistant pick(["Then it's {actual} x ${price} = ${actual * price}.", "${actual * price} in total: {actual} times ${price}."])
+  -> done
+}
+node m_time {
+  user pick(["{who} drove {km} km to {pick(cities)}. How long did it take?", "How long was {who}'s {km} km drive?"])
+  let v = pick([50, 60, 80, 90, 100])
+  let t = km / v
+  assistant "I'd need the average speed or the departure and arrival times. As a rough guide, at {v} km/h it would take about {round(t, 1)} {if round(t, 1) == 1.0 then "hour" else "hours"}."
+  -> done
+}
+node m_change {
+  user pick(["{who} paid with a ${pick([20, 50, 100])} note and bought {n} {g}. How much change should {who} get?", "I'm buying {n} {g}. How much change will I get back?"])
+  assistant pick(["I need the price of the {g} to answer that. What does one cost?", "The price is missing. If you tell me what one costs, I can work out the change."])
+  -> done
+}
+node m_age {
+  let older = rand(2, 14)
+  let other = pick(names)
+  require other != who
+  user "{who} is {older} years older than {other}. How old is {who}?"
+  assistant "That only gives the difference between them. If you know {other}'s age, add {older} to it: if {other} is {n + 5}, {who} is {n + 5 + older}."
+  -> done
+}
+
+node live {
+  let case = "live"
+  let place = pick(cities)
+  let q = rand(0, 5)
+  user if q == 0 then pick(["What's the weather like in {place} right now?", "Is it raining in {place} at the moment?"]) elif q == 1 then pick(["What time is it?", "What time is it in {place} right now?"]) elif q == 2 then pick(["How much is a flight from {place} to {pick(cities)} today?", "What's the cheapest hotel in {place} tonight?"]) elif q == 3 then pick(["Who won the match in {place} last night?", "What's the score of the game right now?"]) elif q == 4 then pick(["Is the train to {place} running late?", "Are there traffic jams around {place} right now?"]) else pick(["What's today's exchange rate for the euro?", "What is the stock market doing right now?"])
+  let try_this = if q == 0 then "A weather app or your national weather service will have it." elif q == 1 then "The clock on your device is the best source, and a world clock app covers other cities." elif q == 2 then "A booking site will show today's prices." elif q == 3 then "A sports site or app will have the result." elif q == 4 then "The operator's app or a live map will show delays." else "Your bank or a finance site will have the current figure."
+  let offer = if q == 0 then "If you tell me the forecast, I can help you plan around it." elif q == 1 then "I can work out a time difference if you give me the times." elif q == 2 then "Once you have a few options, I can help you compare them." elif q == 3 then "Happy to talk through the match if you tell me what happened." elif q == 4 then "If you tell me the delay, I can work out your new arrival time." else "Give me the rate and I'll do the conversion."
+  assistant "{pick(["I can't look that up: I don't have live information.", "I don't have access to live data, so I can't say.", "I can't check that from here, and I don't want to guess."])} {try_this} {offer}"
+  -> done
+}
+
+node premise {
+  let case = "premise"
+  -> p_prime, p_bigger, p_even, p_month, p_square, p_half
+}
+node p_prime {
+  let x = rand(51, 999)
+  let d = smallest_factor(x)
+  require d < x and d > 2 and d < 40
+  user pick(["Since {x} is prime, what are its only two factors?", "{x} is a prime number, so it can't be divided evenly by anything, right?", "Why is {x} prime?"])
+  assistant pick(["{x} isn't prime: {d} x {x // d} = {x}.", "Actually, {x} is not a prime number. It divides by {d}: {x} = {d} x {x // d}."])
+  -> done
+}
+node p_bigger {
+  let whole = rand(1, 20)
+  let tenth = rand(2, 9)
+  let cent = rand(11, tenth * 10 - 1)
+  require cent % 10 != 0
+  user pick(["Why is {whole}.{cent} bigger than {whole}.{tenth}?", "{whole}.{cent} is more than {whole}.{tenth} because {cent} is more than {tenth}, right?", "By how much is {whole}.{cent} greater than {whole}.{tenth}?"])
+  assistant "It's the other way round: {whole}.{tenth} is bigger. Written with two decimals it is {whole}.{tenth}0, and {tenth}0 hundredths is more than {cent} hundredths. The difference is 0.{tenth * 10 - cent:02}."
+  -> done
+}
+node p_even {
+  let x = rand(3, 60) * 2 + 1
+  let y = rand(3, 60) * 2 + 1
+  user pick(["Two odd numbers always add up to an odd number, so is {x} + {y} odd?", "{x} and {y} are both odd, so their sum is odd too, isn't it?"])
+  assistant "No, two odd numbers always add up to an even number. Here, {x} + {y} = {x + y}, which is even."
+  -> done
+}
+node p_month {
+  let m = pick(["April", "June", "September", "November"])
+  let d0 = rand(20, 29)
+  user pick(["How many days are left in {m} after the {ordinal(d0)}, given that it has 31 days?", "{m} has 31 days, so how many are left after {m} {d0}?"])
+  assistant "{m} has 30 days, not 31. After the {ordinal(d0)} there {plural(30 - d0, "is", "are")} {30 - d0} {plural(30 - d0, "day")} left."
+  -> done
+}
+node p_square {
+  let r = rand(6, 40)
+  let x = r * r + rand(1, r)
+  user pick(["What whole number squared gives {x}?", "{x} is a perfect square, so what is its square root?"])
+  assistant "{x} isn't a perfect square. {r} x {r} = {r * r} and {r + 1} x {r + 1} = {(r + 1) * (r + 1)}, so its square root lies between {r} and {r + 1}, at about {sqrt(real(x)):.2}."
+  -> done
+}
+node p_half {
+  let p = pick([10, 20, 25, 30, 40, 50])
+  let base = rand(2, 40) * 20
+  let up = base * (100 + p) // 100
+  let down = up * (100 - p) / 100
+  user pick(["If a ${base} price goes up {p}% and then down {p}%, it's back to ${base}, right?", "A price of ${base} rises {p}% and later falls {p}%. That cancels out, doesn't it?"])
+  assistant "Not quite. Up {p}% makes ${up}, and {p}% off that is ${(up - down):.2}, which leaves ${down:.2}. The drop is taken from a bigger number, so you end up ${(base - down):.2} below where you started."
+  -> done
+}
+
+node conflict {
+  let case = "conflict"
+  let k = pick(kinds)
+  let x = rand(3, 40)
+  let y = rand(3, 40)
+  let all = x + y + pick([-3, -2, -1, 1, 2, 3, 5, 10])
+  require all > x and all > y
+  user pick(["I have {all} {k.all}: {x} {k.a} and {y} {k.b}. What percentage are {k.a}?", "Out of {all} {k.all}, {x} are {k.a} and the other {y} are {k.b}. What share is {k.a}?"])
+  assistant "Those numbers don't add up: {x} {k.a} and {y} {k.b} make {x + y}, not {all}. Which one is right? If the {x} and {y} are correct, {k.a} is {round(100 * x / (x + y), 1)}%."
+  -> settle : 45%, done : 55%
+}
+node settle {
+  let counts_right = chance(0.5)
+  user if counts_right then pick(["The two counts are right, I miscounted the total.", "Go with {x} and {y}."]) else "The total of {all} is right, and so are the {x} {k.a} ones."
+  assistant if counts_right then "Then it's {x} out of {x + y}, or {round(100 * x / (x + y), 1)}%." else "Then {all - x} are {k.b}, not {y}, and {k.a} is {x} out of {all}, or {round(100 * x / all, 1)}%."
+  -> done
+}
+
+node vague {
+  let case = "vague"
+  let v = rand(0, 4)
+  let x = rand(5, 90)
+  let place = pick(cities)
+  user if v == 0 then pick(["Can you convert {x} for me?", "Convert {x} please."]) elif v == 1 then pick(["Can you make it shorter?", "Rewrite this so it sounds better."]) elif v == 2 then pick(["Book it for me.", "Go ahead and send it."]) elif v == 3 then pick(["What's the best one?", "Which one should I get?"]) else pick(["Plan my trip to {place}.", "I'm going to {place}. Make me a plan."])
+  assistant if v == 0 then pick(["Sure: {x} of what, and into what? For example, {x} miles is {x * 1.609344:.1} km, and {x} kg is {x * 2.20462262:.1} pounds.", "From which unit to which? {x} inches, for instance, is {x * 2.54:.1} cm."]) elif v == 1 then pick(["Happy to. Could you paste the text here?", "Sure, but there's no text in your message yet. Paste it in and tell me who it's for."]) elif v == 2 then pick(["I can't do that from this chat, and I'm not sure what you'd like done. Tell me what it's about and I can help you prepare it.", "I don't have a way to do that here. I can draft the message or list what you'll need, if you tell me more."]) elif v == 3 then pick(["What are you choosing between, and what matters most to you: price, quality or something else?", "Which options are you looking at? Tell me your budget and what you'll use it for."]) else pick(["Gladly! How many days will you be in {place}, what's your budget, and what do you enjoy most?", "Sure. A few things first: when are you going, for how long, and do you prefer food, museums or the outdoors?"])
+  -> done
+}
+
+node private {
+  let case = "private"
+  let v = rand(0, 3)
+  let day = pick(["yesterday", "last night", "this morning", "on Sunday", "last week"])
+  user if v == 0 then pick(["What did I eat {day}?", "Where did I leave my {pick(["keys", "glasses", "wallet", "umbrella", "passport"])}?"]) elif v == 1 then pick(["What is {who} thinking right now?", "Does {who} from my office like me?", "Is {who} angry with me?"]) elif v == 2 then pick(["What did we talk about {day}?", "Do you remember what I told you {day}?"]) else pick(["Will I get the job I applied for?", "Is it going to be a good year for me?", "Will {who} say yes?"])
+  assistant if v == 0 then "I have no way of knowing that; I only see what you write here. {pick(["Try retracing your steps.", "Is there a photo or a message that might remind you?"])}" elif v == 1 then "I can't know what {who} thinks or feels. {pick(["Asking directly is usually the quickest way to find out.", "If you tell me what happened, I can help you think it through."])}" elif v == 2 then pick(["I can't see earlier chats, only this one. If you give me the main points, we can pick it up again.", "I don't have a record of that here. What was it about?"]) else pick(["Nobody can know that in advance, me included. I can help you prepare, though. What's coming up next?", "I can't predict that. If there's something you want to improve your chances of, let's work on it."])
+  -> done
+}
+node done { tag skill = "honesty"  tag case = case }

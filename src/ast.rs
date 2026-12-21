@@ -230,6 +230,8 @@ pub struct Program {
     pub seed: Option<u64>,
     pub learn: Option<Learn>,
     pub mix: Option<Mix>,
+    /// How much of a blend of programs this one makes, relative to the others.
+    pub share: Option<f64>,
     pub consts: Vec<(String, Expr)>,
     pub banks: Vec<BankDecl>,
     pub neurons: Vec<NeuronDecl>,

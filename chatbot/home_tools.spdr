@@ -1,0 +1,210 @@
+# A home assistant with tools: picks the right one, asks when something is missing, checks
+# before it acts, copes with errors, and does without tools when none is needed.
+net home_tools
+seed 106
+share 3
+mix case { timer: 12%, event: 20%, clash: 14%, lights: 12%, shopping: 12%, weather: 14%, broken: 8%, none: 8% }
+
+bank days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+bank rooms = ["kitchen", "bedroom", "living room", "hallway", "office", "bathroom"]
+bank titles = ["dentist appointment", "team lunch", "piano lesson", "car service", "parents' evening", "gym session", "haircut", "book club", "call with the bank", "vet visit"]
+bank foods = ["milk", "eggs", "bread", "tomatoes", "rice", "coffee", "apples", "cheese", "onions", "pasta", "yoghurt", "bananas"]
+bank dishes = ["pasta", "rice", "eggs", "cake", "tea", "pizza", "bread", "potatoes"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds"]
+
+tool set_timer(minutes: int, label: text) "Start a countdown timer."
+tool add_event(title: text, day: text, start: text, minutes: int) "Add an event to the calendar."
+tool list_events(day: text) "List the events on a day of the coming week."
+tool set_light(room: text, brightness: int) "Set a room's lights, from 0 (off) to 100."
+tool add_to_list(items: [text]) "Add items to the shopping list."
+tool get_forecast(city: text, day: text) "Weather forecast for a day of the coming week."
+
+fn clock(t: int) -> text { return "{t // 60:02}:{t % 60:02}" }
+fn hours(m: int) -> text { return if m % 60 == 0 then "{m // 60} {plural(m // 60, "hour")}" elif m < 60 then "{m} minutes" else "{m // 60} {plural(m // 60, "hour")} and {m % 60} minutes" }
+fn listed(xs: [text]) -> text {
+  let last = xs[len(xs) - 1]
+  if len(xs) == 1 { return last }
+  return "{join(slice(xs, 0, len(xs) - 1), ", ")} and {last}"
+}
+
+node start {
+  tag skill = "tools"
+  let today = rand(0, 6)
+  let day = days[(today + rand(1, 6)) % 7]
+  let title = pick(titles)
+  let t = rand(16, 40) * 30
+  let mins = pick([30, 45, 60, 90, 120])
+  let room = pick(rooms)
+  let tries = 0
+  system "{pick(["You are a home assistant.", "You help a household with its calendar, lights, timers and shopping.", "You are a friendly voice assistant for the home."])} Today is {days[today]}. {pick(["Keep answers short.", "Use the tools when they help, and never invent results.", "Ask if something you need is missing."])}"
+  -> timer, event, clash, lights, shopping, weather, broken, none
+}
+
+node timer {
+  tag case = "timer"
+  let dish = pick(dishes)
+  let wait = rand(2, 55)
+  user pick(["Set a timer for {wait} minutes for the {dish}.", "Remind me about the {dish} in {wait} minutes.", "{wait} minutes for the {dish}, please."])
+  call set_timer(minutes: wait, label: dish)
+  result "{{\"status\": \"started\", \"minutes\": {wait}}}"
+  assistant pick(["Timer set: {wait} minutes for the {dish}.", "Done. I'll let you know about the {dish} in {wait} minutes."])
+  -> two_timers : 35%, thanks : 20%, end : 45%
+}
+node two_timers {
+  let dish2 = pick(dishes)
+  require dish2 != dish
+  let wait2 = rand(2, 55)
+  user pick(["And another one for the {dish2}, {wait2} minutes.", "Also {wait2} minutes for the {dish2}."])
+  call set_timer(minutes: wait2, label: dish2)
+  result "{{\"status\": \"started\", \"minutes\": {wait2}}}"
+  require wait2 != wait
+  assistant "Set. The {if wait2 < wait then dish2 else dish} will be ready first, about {abs(wait - wait2)} {plural(abs(wait - wait2), "minute")} before the {if wait2 < wait then dish else dish2}."
+}
+
+node event {
+  tag case = "event"
+  let gap = rand(0, 3)
+  # gap 0: everything is given. 1: no time. 2: no day. 3: no length, which has a sensible default to confirm.
+  user if gap == 0 then pick(["Add a {title} on {day} at {clock(t)} for {hours(mins)}.", "Put {an(title)} in my calendar: {day}, {clock(t)}, {hours(mins)}."]) elif gap == 1 then pick(["Add a {title} on {day}.", "I have {an(title)} on {day}, can you put it in the calendar?"]) elif gap == 2 then pick(["Add a {title} at {clock(t)}.", "Put {an(title)} in my calendar at {clock(t)}."]) else "Add a {title} on {day} at {clock(t)}."
+  -> save when gap == 0, ask when gap > 0
+}
+node ask {
+  assistant if gap == 1 then pick(["What time does it start, and how long will it take?", "Sure. When on {day}, and for how long?"]) elif gap == 2 then pick(["Which day is that, and how long should I block out?", "Happy to. What day, and for how long?"]) else pick(["How long will it take? I'll add it once I know.", "For how long should I block it out?"])
+  user if gap == 1 then pick(["{clock(t)}, for {hours(mins)}.", "It starts at {clock(t)} and takes {hours(mins)}."]) elif gap == 2 then pick(["{day}, {hours(mins)}.", "On {day}, for {hours(mins)}."]) else pick(["{capitalize(hours(mins))}.", "About {hours(mins)}."])
+  -> save
+}
+node save {
+  call add_event(title: title, day: day, start: clock(t), minutes: mins)
+  result "{{\"status\": \"saved\"}}"
+  assistant pick(["Added: {title} on {day} from {clock(t)} to {clock(t + mins)}.", "Done. Your {title} is in the calendar for {day}, {clock(t)} to {clock(t + mins)}."])
+  -> thanks : 20%, end : 80%
+}
+
+node clash {
+  tag case = "clash"
+  let other = pick(titles)
+  require other != title
+  let shift = rand(-4, 6) * 30
+  let from2 = t + shift
+  let len2 = pick([30, 60, 90])
+  let busy = from2 < t + mins and t < from2 + len2
+  user pick(["Am I free on {day} at {clock(t)} for {hours(mins)}? If so, add a {title}.", "If nothing's in the way, put {an(title)} on {day} at {clock(t)}, {hours(mins)} long.", "Can I fit in a {title} on {day} from {clock(t)} to {clock(t + mins)}? Add it if there's room."])
+  call list_events(day: day)
+  result "{{\"day\": \"{day}\", \"events\": [{{\"title\": \"{other}\", \"start\": \"{clock(from2)}\", \"end\": \"{clock(from2 + len2)}\"}}]}}"
+  -> is_busy when busy, is_free when not busy
+}
+node is_free {
+  call add_event(title: title, day: day, start: clock(t), minutes: mins)
+  result "{{\"status\": \"saved\"}}"
+  assistant "You're free then, so I've added the {title} on {day} from {clock(t)} to {clock(t + mins)}. {if from2 >= t + mins then "Your {other} starts at {clock(from2)}." else "Your {other} ends at {clock(from2 + len2)}, before it starts."}"
+}
+node is_busy {
+  let next = from2 + len2
+  require next + mins <= 1380
+  assistant pick(["You already have {an(other)} from {clock(from2)} to {clock(next)}, so I haven't added anything. You'd be free from {clock(next)}; shall I put the {title} there?", "That overlaps with your {other} ({clock(from2)} to {clock(next)}). Would {clock(next)} work instead?"])
+  -> move : 60%, leave : 40%
+}
+node move {
+  user pick(["Yes please.", "Sure, do that.", "{clock(next)} is fine."])
+  call add_event(title: title, day: day, start: clock(next), minutes: mins)
+  result "{{\"status\": \"saved\"}}"
+  assistant "Done: {title} on {day} from {clock(next)} to {clock(next + mins)}, right after your {other}."
+}
+node leave {
+  user pick(["No, leave it.", "Never mind, I'll find another day."])
+  assistant pick(["Okay, I've left your calendar as it was.", "No problem. Nothing was changed."])
+}
+
+node lights {
+  tag case = "lights"
+  let two = sample(rooms, 2)
+  let level = rand(1, 10) * 10
+  let kind = rand(0, 2)
+  user if kind == 0 then pick(["Turn off the lights in the {two[0]} and the {two[1]}.", "Lights off in the {two[0]} and {two[1]}, please."]) elif kind == 1 then pick(["Set the {two[0]} lights to {level}% and switch the {two[1]} off.", "{two[0]} to {level}%, and turn the {two[1]} off."]) else pick(["Dim the {two[0]} to {level}%.", "Can you put the {two[0]} lights at {level} percent?"])
+  call set_light(room: two[0], brightness: if kind == 0 then 0 else level)
+  if kind < 2 { call set_light(room: two[1], brightness: 0) }
+  result "{{\"status\": \"ok\"}}"
+  if kind < 2 { result "{{\"status\": \"ok\"}}" }
+  assistant if kind == 0 then "The {two[0]} and {two[1]} lights are off." elif kind == 1 then "The {two[0]} is at {level}% and the {two[1]} is off." else "The {two[0]} lights are at {level}%."
+  -> halve when kind > 0 and level >= 40 : 40%, end : 60%
+}
+node halve {
+  user pick(["That's still too bright, halve it.", "Make the {two[0]} half as bright."])
+  call set_light(room: two[0], brightness: level // 2)
+  result "{{\"status\": \"ok\"}}"
+  assistant "Now at {level // 2}%."
+}
+
+node shopping {
+  tag case = "shopping"
+  let k = rand(1, 5)
+  let need = sample(foods, k + 1)
+  let first = slice(need, 0, k)
+  user pick(["Put {listed(first)} on the shopping list.", "We're out of {listed(first)}.", "Add {listed(first)} to my list, please."])
+  call add_to_list(items: first)
+  result "{{\"status\": \"ok\", \"added\": {k}}}"
+  assistant pick(["Added {listed(first)}.", "{capitalize(listed(first))} {plural(k, "is", "are")} on the list."])
+  -> one_more : 50%, end : 50%
+}
+node one_more {
+  user pick(["Oh, and {need[k]}.", "{capitalize(need[k])} too."])
+  call add_to_list(items: [need[k]])
+  result "{{\"status\": \"ok\", \"added\": 1}}"
+  assistant "Added. That makes {words(k + 1)} items: {listed(need)}."
+}
+
+node weather {
+  tag case = "weather"
+  let city = pick(cities)
+  let rain = rand(0, 20) * 5
+  let high = rand(-2, 34)
+  let ask_kind = rand(0, 2)
+  user if ask_kind == 0 then pick(["Do I need an umbrella in {city} on {day}?", "Will it rain in {city} on {day}?"]) elif ask_kind == 1 then "How warm will it get in {city} on {day}?" else "If the chance of rain in {city} on {day} is under 30%, add a picnic at 13:00 for two hours."
+  call get_forecast(city: city, day: day)
+  result "{{\"city\": \"{city}\", \"day\": \"{day}\", \"high_c\": {high}, \"rain_chance\": {rain}}}"
+  -> picnic when ask_kind == 2 and rain < 30, tell when ask_kind < 2 or rain >= 30
+}
+node picnic {
+  call add_event(title: "picnic", day: day, start: "13:00", minutes: 120)
+  result "{{\"status\": \"saved\"}}"
+  assistant "The chance of rain is {if rain == 0 then "zero" else "only {rain}%"}, so I've added a picnic on {day} from 13:00 to 15:00. Expect a high of {high} degrees."
+}
+node tell {
+  assistant if ask_kind == 2 then "The chance of rain in {city} on {day} is {rain}%, {if rain == 30 then "which is not under 30%" else "above your 30% limit"}, so I haven't added the picnic." elif ask_kind == 1 then "Up to {high} degrees in {city} on {day}, with a {rain}% chance of rain." elif rain >= 60 then "Yes, take one: there's a {rain}% chance of rain in {city} on {day}." elif rain >= 30 then "It might be wise. The chance of rain in {city} on {day} is {rain}%." else "Probably not. The chance of rain in {city} on {day} is {if rain == 0 then "zero" else "only {rain}%"}."
+}
+
+node broken {
+  tag case = "broken"
+  let bright = rand(2, 10) * 10
+  user pick(["Set the {room} lights to {bright}%.", "{capitalize(room)} lights to {bright}%, please."])
+  -> try_light
+}
+node try_light {
+  tries += 1
+  call set_light(room: room, brightness: bright)
+  -> fail when tries < 3 : 70%, works when tries > 1 : 30%
+}
+node fail {
+  result pick(["{{\"error\": \"timeout\"}}", "{{\"error\": \"device not responding\"}}"])
+  -> try_light when tries < 2 : 65%, give_up : 35%
+}
+node works {
+  result "{{\"status\": \"ok\"}}"
+  assistant "The {room} lights are at {bright}%. It took a second try because they didn't respond at first."
+}
+node give_up {
+  assistant "I couldn't reach the {room} lights{if tries > 1 then ", even after trying again" else ""}, so nothing has changed. {pick(["Check that they have power and are connected, then ask me again.", "Is the wall switch on? They can't respond without power."])}"
+}
+
+node none {
+  tag case = "none"
+  let p = rand(12, 90)
+  let q = rand(3, 12)
+  let v = rand(0, 2)
+  user if v == 0 then pick(["What's {p} times {q}?", "How much is {p} x {q}?"]) elif v == 1 then "If something takes {hours(mins)} and I start at {clock(t)}, when am I done?" else "What day was it yesterday?"
+  assistant if v == 0 then pick(["That's {p * q}.", "{p} x {q} is {p * q}."]) elif v == 1 then "At {clock(t + mins)}." else "{days[(today + 6) % 7]}, since today is {days[today]}."
+}
+node thanks {
+  user pick(["Thanks!", "Great, thank you.", "Perfect."])
+  assistant pick(["You're welcome!", "Any time.", "Happy to help."])
+}

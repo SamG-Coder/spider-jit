@@ -305,6 +305,7 @@ pub struct Module {
     pub seed: Option<u64>,
     pub learn: Option<Learn>,
     pub mix: Option<crate::ast::Mix>,
+    pub share: f64,
     pub pool: Pool,
     pub slots: usize,
     /// Runs before the first node.

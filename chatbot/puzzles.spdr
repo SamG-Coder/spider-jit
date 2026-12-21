@@ -1,0 +1,103 @@
+# Logic puzzles with exactly one answer, checked by trying every possibility.
+net puzzles
+seed 105
+share 2
+mix kind { knights: 34%, race: 33%, seats: 33% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank drinks = ["tea", "coffee", "juice", "milk", "cocoa", "water"]
+
+# What kind of thing each islander says: 0 "X is a liar", 1 "X tells the truth",
+# 2 "exactly k of us tell the truth", 3 "X and Y are the same kind".
+fn holds(kind: int, x: bool, y: bool, k: int, truthful: int) -> bool {
+  if kind == 0 { return not x }
+  if kind == 1 { return x }
+  if kind == 2 { return truthful == k }
+  return x == y
+}
+fn say(kind: int, x: text, y: text, k: int) -> text {
+  if kind == 0 { return "{x} is a liar." }
+  if kind == 1 { return "{x} tells the truth." }
+  if kind == 2 { return if k == 0 then "None of us tells the truth." else "Exactly {words(k)} of us {plural(k, "tells", "tell")} the truth." }
+  return "{x} and {y} are the same kind."
+}
+fn one(b: bool) -> int { return if b then 1 else 0 }
+fn role(b: bool) -> text { return if b then "tells the truth" else "is a liar" }
+
+node start {
+  tag skill = "logic"
+  let who = sample(names, 5)
+  -> knights, race, seats
+}
+
+node knights {
+  tag kind = "knights"
+  let ka = rand(0, 3)
+  let kb = rand(0, 3)
+  let kc = rand(0, 3)
+  let na = rand(0, 3)
+  let nb = rand(0, 3)
+  let nc = rand(0, 3)
+  let yes = [true, false]
+  # a talks about b and c, b about c and a, c about a and b.
+  solve n: ta in yes, tb in yes, tc in yes where
+    ta == holds(ka, tb, tc, na, one(ta) + one(tb) + one(tc)), tb == holds(kb, tc, ta, nb, one(ta) + one(tb) + one(tc)), tc == holds(kc, ta, tb, nc, one(ta) + one(tb) + one(tc))
+  require n == 1
+  let sa = say(ka, who[1], who[2], na)
+  let sb = say(kb, who[2], who[0], nb)
+  let sc = say(kc, who[0], who[1], nc)
+  user "On an island, some people always tell the truth and the others always lie. You meet three of them.\n\n{who[0]} says: \"{sa}\"\n{who[1]} says: \"{sb}\"\n{who[2]} says: \"{sc}\"\n\n{pick(["Who is lying?", "Who tells the truth and who lies?", "Which of them can you believe?"])}"
+  let total = one(ta) + one(tb) + one(tc)
+  let intro = pick(["Trying all eight combinations, only one fits:", "Only one combination makes every statement match its speaker:"])
+  assistant "{intro}\n\n- {who[0]} {role(ta)}, so \"{sa}\" is {if ta then "true" else "false"}.\n- {who[1]} {role(tb)}, so \"{sb}\" is {if tb then "true" else "false"}.\n- {who[2]} {role(tc)}, so \"{sc}\" is {if tc then "true" else "false"}.\n\n{if total == 0 then "All three are liars." elif total == 3 then "All three tell the truth." elif total == 1 then "So only {if ta then who[0] elif tb then who[1] else who[2]} tells the truth." else "So only {if not ta then who[0] elif not tb then who[1] else who[2]} is lying."}"
+}
+
+node race {
+  tag kind = "race"
+  let order = shuffle([1, 2, 3, 4])
+  let p = order[0]
+  let q = order[1]
+  let r = order[2]
+  let s = order[3]
+  let t1 = rand(0, 2)
+  let t2 = rand(0, 2)
+  # Clue one: about the first two. Clue two: about the last two. Clue three: one place ruled out.
+  let out = rand(1, 4)
+  require out != r
+  let next = abs(p - q) == 1
+  solve n: a in 1..=4, b in 1..=4, c in 1..=4, d in 1..=4 where a != b, (a < b) == (p < q), (abs(a - b) == 1) == next, c != a, c != b, c != out,
+    d != a, d != b, d != c, (c < d) == (r < s), (d == 1 or d == 4) == (s == 1 or s == 4)
+  require n == 1
+  let clues = ["{who[0]} finished {if p < q then "before" else "after"} {who[1]}.", "{who[0]} and {who[1]} {if next then "finished right next to each other" else "did not finish next to each other"}.", "{who[2]} was {if r < s then "faster" else "slower"} than {who[3]}.", "{who[2]} did not come {ordinal(out)}.", "{who[3]} was {if s == 1 or s == 4 then "either first or last" else "neither first nor last"}."]
+  let mixed = shuffle(clues)
+  user "{who[0]}, {who[1]}, {who[2]} and {who[3]} ran a race with no ties.\n\n- {join(mixed, "\n- ")}\n\n{pick(["In what order did they finish?", "Who came where?", "Work out the finishing order."])}"
+  let line = [if a == 1 then who[0] elif b == 1 then who[1] elif c == 1 then who[2] else who[3], if a == 2 then who[0] elif b == 2 then who[1] elif c == 2 then who[2] else who[3], if a == 3 then who[0] elif b == 3 then who[1] elif c == 3 then who[2] else who[3], if a == 4 then who[0] elif b == 4 then who[1] elif c == 4 then who[2] else who[3]]
+  assistant "1. {line[0]}\n2. {line[1]}\n3. {line[2]}\n4. {line[3]}\n\nThis is the only order that fits all five clues."
+  -> ask_place : 40%, end : 60%
+}
+node ask_place {
+  let k = rand(0, 3)
+  user pick(["So where did {line[k]} end up?", "And {line[k]}?"])
+  assistant "{line[k]} came {ordinal(k + 1)}."
+}
+
+node seats {
+  tag kind = "seats"
+  # Three people, three drinks, three seats in a row.
+  let dr = sample(drinks, 3)
+  let sp = shuffle([1, 2, 3])
+  let dp = shuffle([1, 2, 3])
+  # sp[i]: seat of person i; dp[i]: seat where drink i stands.
+  let not_mine = rand(0, 2)
+  require sp[0] != dp[not_mine]
+  solve n: a in 1..=3, b in 1..=3, c in 1..=3, x in 1..=3, y in 1..=3, z in 1..=3 where a != b, (a < b) == (sp[0] < sp[1]), c != a, c != b, (c == 2) == (sp[2] == 2),
+    x != y, (x == b) == (dp[0] == sp[1]), (y == c) == (dp[1] == sp[2]), z != x, z != y, (y < z) == (dp[1] < dp[2]), not ((if not_mine == 0 then x elif not_mine == 1 then y else z) == a)
+  require n == 1
+  let clues2 = ["{who[0]} sits somewhere to the {if sp[0] < sp[1] then "left" else "right"} of {who[1]}.", "{who[2]} {if sp[2] == 2 then "is in the middle" else "is not in the middle"}.", "{who[1]} {if dp[0] == sp[1] then "has" else "does not have"} the {dr[0]}.", "{who[2]} {if dp[1] == sp[2] then "has" else "does not have"} the {dr[1]}.", "The {dr[1]} is somewhere to the {if dp[1] < dp[2] then "left" else "right"} of the {dr[2]}.", "{who[0]} does not have the {dr[not_mine]}."]
+  let mixed2 = shuffle(clues2)
+  user "{who[0]}, {who[1]} and {who[2]} sit side by side on a bench. Each has a different drink: {dr[0]}, {dr[1]} or {dr[2]}.\n\n- {join(mixed2, "\n- ")}\n\nWho sits where, from left to right, and what is each of them drinking?"
+  let seat1 = "{if a == 1 then who[0] elif b == 1 then who[1] else who[2]} with the {if x == 1 then dr[0] elif y == 1 then dr[1] else dr[2]}"
+  let seat2 = "{if a == 2 then who[0] elif b == 2 then who[1] else who[2]} with the {if x == 2 then dr[0] elif y == 2 then dr[1] else dr[2]}"
+  let seat3 = "{if a == 3 then who[0] elif b == 3 then who[1] else who[2]} with the {if x == 3 then dr[0] elif y == 3 then dr[1] else dr[2]}"
+  assistant "From left to right:\n\n1. {seat1}\n2. {seat2}\n3. {seat3}"
+}

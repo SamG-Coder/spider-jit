@@ -1,6 +1,6 @@
 //! Command line.
 
-use spider::clean::{Part, Rules};
+use spider::clean::{portions, steady, Part, Rules};
 use spider::diag::{Diag, Pos};
 use spider::output::{json_str, Format};
 use spider::run::{on_big_stack, Engine, Fault, Options, Stopped, Summary, Tally, Trouble, MAX_KINDS};
@@ -15,6 +15,7 @@ spider: a native, JIT-compiled neural-net language whose programs generate LLM d
   spider run FILE [-n COUNT] [-o OUT.jsonl] [options]   make samples (one JSON record per line)
   spider check FILE [--json]                            find mistakes without running
   spider show FILE [--seed N] [--code OUT.bin]          show how often each link is taken
+  spider run A B DIR -n COUNT -o OUT.jsonl              blend several programs (or a folder of them)
   spider guide                                          print the language guide (give this to an AI)
 
 options for run:
@@ -33,8 +34,10 @@ options for run:
 
 exit codes: 0 fine, 1 mistakes in the program, 2 wrong command, 3 the program failed while running";
 
+#[derive(Clone)]
 struct Args {
     file: String,
+    more: Vec<String>,
     count: u64,
     out: Option<String>,
     seed: Option<u64>,
@@ -50,6 +53,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut a = Args {
         file: String::new(),
+        more: vec![],
         count: 10,
         out: None,
         seed: None,
@@ -90,7 +94,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--json" => a.json = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{}`", s)),
             s if a.file.is_empty() => a.file = s.into(),
-            s => return Err(format!("unexpected `{}`", s)),
+            s => a.more.push(s.into()),
         }
     }
     if a.file.is_empty() {
@@ -141,55 +145,210 @@ fn real_main() -> u8 {
             return 2;
         }
     };
+    let files = match programs(&a) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("spider: {}", e);
+            return 2;
+        }
+    };
+    if let [file] = files.as_slice() {
+        let a = Args { file: file.clone(), ..a };
+        return match (load(&a), cmd.as_str()) {
+            (Err(code), _) => code,
+            (Ok((src, module)), "check") => {
+                report(&a, &src, &module.warnings, true);
+                0
+            }
+            (Ok((src, module)), cmd) => match prepare(&a, &src, module) {
+                Err(code) => code,
+                Ok(engine) if cmd == "show" => show(&a, &src, &engine),
+                Ok(engine) => run(&a, &src, &engine),
+            },
+        };
+    }
+    match cmd.as_str() {
+        "check" => files.into_iter().fold(0, |worst, file| {
+            let a = Args { file, ..a.clone() };
+            worst.max(match load(&a) {
+                Err(code) => code,
+                Ok((src, module)) => {
+                    report(&a, &src, &module.warnings, true);
+                    0
+                }
+            })
+        }),
+        "show" => {
+            eprintln!("spider: show takes one program");
+            2
+        }
+        _ => blend(&a, files),
+    }
+}
+
+/// The programs named on the command line, with folders opened up.
+fn programs(a: &Args) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    for f in std::iter::once(&a.file).chain(&a.more) {
+        if !std::path::Path::new(f).is_dir() {
+            out.push(f.clone());
+            continue;
+        }
+        let list = std::fs::read_dir(f).map_err(|e| format!("cannot read {}: {}", f, e))?;
+        let mut inside: Vec<String> = list
+            .filter_map(|x| x.ok().map(|x| x.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "spdr"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if inside.is_empty() {
+            return Err(format!("there are no .spdr files in {}", f));
+        }
+        inside.sort();
+        out.extend(inside);
+    }
+    Ok(out)
+}
+
+fn load(a: &Args) -> Result<(String, spider::ir::Module), u8> {
     let src = match std::fs::read_to_string(&a.file) {
         Ok(s) => s.replace("\r\n", "\n"),
         Err(e) => {
             eprintln!("spider: cannot read {}: {}", a.file, e);
-            return 2;
+            return Err(2);
         }
     };
-    let module = match spider::compile_source(&src) {
-        Ok(m) => m,
+    match spider::compile_source(&src) {
+        Ok(m) => Ok((src, m)),
         Err(ds) => {
-            report(&a, &src, &ds, false);
-            return 1;
+            report(a, &src, &ds, false);
+            Err(1)
         }
-    };
-    if cmd == "check" {
-        report(&a, &src, &module.warnings, true);
-        return 0;
     }
+}
+
+fn prepare(a: &Args, src: &str, module: spider::ir::Module) -> Result<Engine, u8> {
     if !a.json {
         for w in &module.warnings {
-            eprint!("{}", w.render(&a.file, &src));
+            eprint!("{}", w.render(&a.file, src));
         }
     }
     let seed = a.seed.or(module.seed).unwrap_or(0);
-    let engine = match Engine::new(module, seed) {
-        Ok(e) => e,
-        Err(Trouble::Compile(e)) => {
-            eprintln!("spider: {}", e);
-            return 3;
+    Engine::new(module, seed).map_err(|t| {
+        match t {
+            Trouble::Compile(e) => eprintln!("spider: {}", e),
+            Trouble::Fault(f) => fault(a, src, &f),
         }
-        Err(Trouble::Fault(f)) => {
-            fault(&a, &src, &f);
-            return 3;
-        }
-    };
-    if cmd == "show" {
-        show(&a, &src, &engine)
-    } else {
-        run(&a, &src, &engine)
-    }
+        3
+    })
 }
+
+/// Runs several programs and shuffles what they make into one dataset. The order depends only
+/// on the programs and their seeds.
+fn blend(a: &Args, files: Vec<String>) -> u8 {
+    let Some(out) = &a.out else {
+        eprintln!("spider: blending programs needs -o");
+        return 2;
+    };
+    let mut all = vec![];
+    for file in files {
+        let a = Args { file, ..a.clone() };
+        match load(&a) {
+            Ok((src, module)) => all.push((a, src, module)),
+            Err(code) => return code,
+        }
+    }
+    let names: Vec<String> = all.iter().map(|x| x.2.name.clone()).collect();
+    if let Some(n) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)) {
+        eprintln!("spider: two of these programs are both called `net {}`", n.1);
+        return 2;
+    }
+    if a.format.is_none() && all.iter().any(|x| x.2.preference != all[0].2.preference) {
+        eprintln!("spider: some of these programs make preference pairs and some make chats; run them separately");
+        return 2;
+    }
+    let shares: Vec<f64> = all.iter().map(|x| x.2.share).collect();
+    let mut lines: Vec<(u64, Part, String)> = vec![];
+    let mut said = vec![];
+    for ((a, src, module), count) in all.into_iter().zip(portions(a.count, &shares)) {
+        let default = if module.preference { Format::Preference } else { Format::Chat };
+        let e = match prepare(&a, &src, module) {
+            Ok(e) => e,
+            Err(code) => return code,
+        };
+        let label = format!("{}-", e.module.name);
+        let o = Options { count, threads: a.threads, format: a.format.unwrap_or(default), rules: a.rules.clone(), label, bare: a.bare };
+        let first = lines.len();
+        let s = e
+            .generate(&o, &mut |line, part| {
+                let key = steady(line, (lines.len() - first) as u64);
+                lines.push((key, part, line.to_string()));
+                Ok(())
+            })
+            .expect("keeping lines in memory cannot fail");
+        if a.json {
+            said.push(format!("{}: {}", json_str(&e.module.name), summary_json(&e, &s)));
+        } else if matches!(s.stopped, Stopped::Done) {
+            if first == 0 {
+                eprintln!("{:<18} {:>9} {:>9} {:>11} {:>11}", "program", "samples", "wordings", "commonest", "duplicates");
+            }
+            eprintln!("{:<18} {:>9} {:>9} {:>11} {:>11}", e.module.name, s.samples, s.wordings, percent(s.top_wording, s.samples), s.duplicates);
+        } else {
+            summary_text(&a, &e, &s);
+        }
+        if !matches!(s.stopped, Stopped::Done) {
+            if let (Stopped::Fault(f), false) = (&s.stopped, a.json) {
+                fault(&a, &src, f);
+            } else if a.json {
+                println!("{{\"ok\": false, \"programs\": {{{}}}}}", said.join(", "));
+            }
+            eprintln!("spider: nothing was written, because {} did not finish", a.file);
+            return 3;
+        }
+    }
+    lines.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.2.cmp(&y.2)));
+    let write = |path: &str, part: Part| -> std::io::Result<usize> {
+        let mut w = BufWriter::with_capacity(1 << 20, create(path)?);
+        let mut n = 0;
+        for l in lines.iter().filter(|l| l.1 == part) {
+            writeln!(w, "{}", l.2)?;
+            n += 1;
+        }
+        w.flush()?;
+        Ok(n)
+    };
+    let mut parts = vec![(out.clone(), Part::Train)];
+    if a.rules.test > 0.0 {
+        parts.push((test_path(out), Part::Test));
+    }
+    for (path, part) in parts {
+        match write(&path, part) {
+            Ok(n) if !a.json => eprintln!("{} samples -> {}", n, path),
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("spider: cannot write {}: {}", path, err);
+                return 3;
+            }
+        }
+    }
+    if a.json {
+        println!("{{\"ok\": true, \"programs\": {{{}}}}}", said.join(", "));
+    }
+    0
+}
+
+const MOST_SHOWN: usize = 12;
 
 fn report(a: &Args, src: &str, ds: &[Diag], ok: bool) {
     if a.json {
         let all: Vec<String> = ds.iter().map(|d| d.json()).collect();
         println!("{{\"ok\": {}, \"problems\": [{}]}}", ok, all.join(", "));
     } else {
-        for d in ds {
+        // One mistake can cause dozens more; the first ones are the ones to fix.
+        for d in ds.iter().take(MOST_SHOWN) {
             eprint!("{}", d.render(&a.file, src));
+        }
+        if ds.len() > MOST_SHOWN {
+            eprintln!("... and {} more, which may go away once these are fixed", ds.len() - MOST_SHOWN);
         }
         if ok {
             println!("{}: no mistakes found", a.file);
@@ -286,6 +445,7 @@ fn run(a: &Args, src: &str, e: &Engine) -> u8 {
         threads: a.threads,
         format: a.format.unwrap_or(default),
         rules: a.rules.clone(),
+        label: String::new(),
         bare: a.bare,
     };
     if a.json && a.out.is_none() {
@@ -408,7 +568,7 @@ fn summary_text(a: &Args, e: &Engine, s: &Summary) {
         s.duplicates,
         if s.similar > 0 { format!(", {} near-copies", s.similar) } else { String::new() },
         if s.surplus > 0 { format!(", {} over their share", s.surplus) } else { String::new() },
-        a.out.as_ref().map(|p| format!(" -> {}", p)).unwrap_or_default()
+        a.out.as_ref().filter(|_| a.more.is_empty() && a.file.ends_with(".spdr")).map(|p| format!(" -> {}", p)).unwrap_or_default()
     );
     for (line, n) in &s.rejected_at {
         eprintln!("            line {} rejected {} of pulses", line, percent(*n, s.pulses));

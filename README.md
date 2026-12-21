@@ -23,6 +23,7 @@ cargo build --release
 | Command | |
 |---|---|
 | `spider run FILE -n N -o OUT.jsonl` | make N different samples |
+| `spider run FOLDER -n N -o OUT.jsonl` | blend all programs of a folder into one shuffled dataset |
 | `spider check FILE [--json]` | find mistakes without running |
 | `spider show FILE` | see how often each link is taken |
 | `spider guide` | print the language guide |
@@ -50,6 +51,31 @@ run `spider check --json` and `spider run --json`.
 | [predict_output.spdr](examples/predict_output.spdr) | "what does this print?" in Python and JavaScript, using mirrors |
 | [logic_puzzles.spdr](examples/logic_puzzles.spdr) | digit, age and coin puzzles with one answer each, using `solve` |
 | [code_trace.spdr](examples/code_trace.spdr) | the same kind of question with the code written out by hand |
+
+## A chatbot dataset
+
+[chatbot](chatbot) holds 14 programs, one per skill of a chat assistant, and [chatbot/pairs](chatbot/pairs)
+five more that write better-and-worse answer pairs:
+
+```
+spider run chatbot -n 50000 --test 5% -o out/chatbot/chat.jsonl
+spider run chatbot/pairs -n 10000 --test 5% -o out/chatbot/pairs.jsonl
+```
+
+| Skill | Programs |
+|---|---|
+| using what was said earlier in the chat | memory |
+| maths, dates and logic, with the working | reasoning, dates, puzzles |
+| saying "I can't know that" and correcting false claims | honesty, facts |
+| calling tools and following a policy | home_tools, support |
+| finding bugs, writing and tracing code | code_help |
+| tables, lists, letters and exact formats | data_reading, text_tasks |
+| obeying the system message, teaching without giving the answer away | system_rules, tutor |
+| small talk | small_talk |
+| pairs: standing firm, being direct, right working, asked-for form, honest limits | stand_firm, to_the_point, working_right, as_asked, honest_limits |
+
+The answers are worked out by the programs, so they are right by construction. The wording comes from
+templates: good for teaching behaviour, not a replacement for data in people's own words.
 
 ## How a run works
 

@@ -1,0 +1,227 @@
+# Long chats where the user drops facts, changes some of them, and asks for them back later.
+# The bot has to use the latest value, and has to say so when it was never told.
+net memory
+seed 101
+share 3
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank pets = ["cat", "dog", "rabbit", "parrot", "hamster", "tortoise"]
+bank pet_names = ["Biscuit", "Pepper", "Luna", "Ziggy", "Mochi", "Olive", "Rocket", "Waffles", "Clover", "Ink"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds", "Porto", "Ghent"]
+bank foods = ["peanuts", "shellfish", "dairy", "eggs", "gluten", "sesame"]
+bank weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+bank events(name, prep) = [("birthday party", "for the"), ("team dinner", "for the"), ("reunion", "for the"), ("engagement party", "for the"), ("farewell lunch", "for the")]
+
+# Whole dollars without decimals, anything else to the cent.
+fn per_head(money: int, n: int) -> text { return if money % n == 0 then "{money // n}" else "{round(money / n, 2):.2}" }
+fn ok() -> text { return pick(["Got it", "Noted", "Thanks, noted", "Okay", "Understood", "Good to know"]) }
+fn oops() -> text { return pick(["Actually, scratch that:", "Sorry, I got that wrong:", "Small correction:", "Change of plan:", "Wait, no:"]) }
+
+node start {
+  let me = pick(names)
+  let pet = pick(pets)
+  let pet_name = pick(pet_names)
+  let city = pick(cities)
+  let food = pick(foods)
+  let day = pick(weekdays)
+  let people = rand(4, 24)
+  let budget = people * rand(6, 40)
+  let first_budget = 0
+  let first_people = 0
+  let first_day = ""
+  let ev = pick(events)
+  let what = ev.name
+  let k_pet = false
+  let k_food = false
+  let k_budget = false
+  let k_people = false
+  let k_day = false
+  let k_city = false
+  let asked = 0
+  let turns = 1
+  let missed = false
+  let long = rand(4, 11)
+  let done = [""]
+  tag skill = "memory"
+  user pick(["Hi, I'm {me}. I'm planning {an(what)} and could use some help.", "Hey! {me} here. Can you help me organise {an(what)}?", "Hello, my name is {me} and I have to plan {an(what)}.", "Hi there. I'm {me}. I need a hand planning {an(what)}."])
+  assistant pick(["Hi {me}! Happy to help with the {what}. What have you decided so far?", "Hello {me}! Let's plan it. What do you know already: date, number of guests, budget?", "Hi {me}, gladly. Tell me what you have so far and we'll go from there.", "Of course, {me}. What details do you have for the {what} so far?"])
+  -> turn
+}
+
+node turn {
+  turns += 1
+  let known = (if k_food then 1 else 0) + (if k_budget then 1 else 0) + (if k_people then 1 else 0) + (if k_day then 1 else 0) + (if k_city then 1 else 0)
+  -> budget when not k_budget and turns <= long : 3, people when not k_people and turns <= long : 3, day when not k_day and turns <= long : 2,
+     city when not k_city and turns <= long : 2, food when not k_food and turns <= long : 2, pet when not k_pet and turns <= long : 1,
+     fix_budget when k_budget and first_budget == 0 and turns <= long : 2, fix_people when k_people and first_people == 0 and turns <= long : 2,
+     fix_day when k_day and first_day == "" and turns <= long : 1, aside when turns <= long and known > 0 : 1,
+     each when k_budget and k_people and not "each" in done and turns > 3 : 3, recall when known >= 1 and turns > 3 : 4, never when not missed and turns > 3 and known < 5 : 2, thanks when turns > long + 2 : 3, recap when known >= 2 and not "recap" in done and turns > 4 : 2
+}
+
+node budget {
+  k_budget = true
+  user pick(["My budget is ${budget}.", "I can spend ${budget} in total.", "We have ${budget} to work with.", "Let's keep the whole thing under ${budget}."])
+  assistant pick(["{ok()}: ${budget} in total.", "{ok()}, a budget of ${budget}.", "${budget} it is. I'll keep suggestions within that."])
+  -> turn
+}
+node people {
+  k_people = true
+  user pick(["There will be {people} of us.", "I'm expecting {people} people.", "{people} guests, including me.", "We'll be {people} in total."])
+  assistant if k_budget then pick(["{ok()}, {people} people. With ${budget} that's ${per_head(budget, people)} each.", "{people} people on ${budget} works out at ${per_head(budget, people)} per person."]) else pick(["{ok()}, {people} people.", "{people} people, noted. Do you have a budget in mind?"])
+  -> turn
+}
+node day {
+  k_day = true
+  user pick(["It should be on a {day}.", "We're aiming for {day}.", "{day} suits everyone best."])
+  assistant pick(["{ok()}, {day}.", "{day} it is."])
+  -> turn
+}
+node city {
+  k_city = true
+  user pick(["It's going to be in {city}.", "We're doing it in {city}, by the way.", "The place will be somewhere in {city}."])
+  assistant pick(["{ok()}, in {city}.", "{city}, nice. Will it be indoors or outdoors?"])
+  -> turn
+}
+node food {
+  k_food = true
+  user pick(["One of the guests can't eat {food}.", "Keep in mind that someone is allergic to {food}.", "Oh, and no {food} please. One guest is allergic."])
+  assistant pick(["{ok()}. I'll leave {food} out of any food ideas.", "Thanks for telling me. No {food}, then.", "Understood: nothing with {food}."])
+  -> turn
+}
+node pet {
+  k_pet = true
+  user pick(["Sorry for the slow replies, my {pet} {pet_name} keeps walking over the keyboard.", "Hang on, {pet_name} wants attention. That's my {pet}."])
+  assistant pick(["No rush! Say hi to {pet_name} from me.", "Take your time. {pet_name} clearly wants a say in the {what}."])
+  -> turn
+}
+
+node fix_budget {
+  first_budget = budget
+  done = [""]
+  budget = people * rand(6, 40)
+  require budget != first_budget
+  user "{oops()} the budget is ${budget}, not ${first_budget}."
+  assistant if k_people then "{ok()}, ${budget} instead of ${first_budget}. For {people} people that's now ${per_head(budget, people)} each." else pick(["{ok()}, ${budget} instead of ${first_budget}.", "Updated: ${budget}."])
+  -> turn
+}
+node fix_people {
+  first_people = people
+  done = [""]
+  people += pick([-3, -2, -1, 1, 2, 3, 4, 5])
+  require people >= 3
+  let diff = abs(people - first_people)
+  user if people > first_people then pick(["{oops()} {diff} more {plural(diff, "person is", "people are")} coming.", "{plural(diff, "One more person has", "{capitalize(words(diff))} more people have")} said yes."]) else pick(["{oops()} {diff} {plural(diff, "person", "people")} can't make it after all.", "{capitalize(words(diff))} {plural(diff, "guest has", "guests have")} dropped out."])
+  assistant pick(["{ok()}. That makes {people} instead of {first_people}.", "So {people} people now, not {first_people}."])
+  -> turn
+}
+node fix_day {
+  first_day = day
+  day = pick(weekdays)
+  require day != first_day
+  user pick(["{oops()} it has to be {day}, not {first_day}.", "Can we move it from {first_day} to {day}?"])
+  assistant pick(["{ok()}, {day} instead of {first_day}.", "Sure, moved to {day}."])
+  -> turn
+}
+node aside {
+  let p = rand(12, 98)
+  let q = rand(3, 9)
+  user pick(["Quick one while I'm here: what's {p} times {q}?", "Unrelated, but what is {p} x {q}?", "Can you work out {p} * {q} for me?"])
+  assistant pick(["It's {p * q}.", "{p} x {q} = {p * q}. Now, back to the {what}?", "That's {p * q}."])
+  -> turn
+}
+
+node each {
+  done = append(done, "each")
+  asked += 1
+  user pick(["So how much can I spend per person?", "What does that come to per head?", "How much is that for each guest?"])
+  assistant pick(["${budget} for {people} people is ${per_head(budget, people)} each.", "${per_head(budget, people)} per person: ${budget} divided by {people}.", "With {people} people and ${budget}, you have ${per_head(budget, people)} for each."])
+  -> more
+}
+node recall {
+  asked += 1
+  -> ask_budget when k_budget and not "budget" in done : 2, ask_people when k_people and not "people" in done : 2, ask_day when k_day and not "day" in done,
+     ask_city when k_city and not "city" in done, ask_food when k_food and not "food" in done, ask_pet when k_pet and not "pet" in done, ask_name when not "name" in done, turn : 0.01
+}
+node ask_budget {
+  done = append(done, "budget")
+  user pick(["What did I say my budget was?", "Remind me, what's the budget?", "What's the budget again?"])
+  assistant if first_budget > 0 then pick(["${budget}. You first said ${first_budget}, then changed it.", "It's ${budget} now; it was ${first_budget} before you corrected it."]) else pick(["${budget}.", "You said ${budget} in total."])
+  -> more
+}
+node ask_people {
+  done = append(done, "people")
+  user pick(["How many people did I say are coming?", "How many guests is it now?", "Remind me how many we'll be."])
+  assistant if first_people > 0 then "{people} now. It was {first_people} at first, but you updated it." else pick(["{people} people.", "You told me {people} people.", "You'll be {people} in total."])
+  -> more
+}
+node ask_day {
+  done = append(done, "day")
+  user pick(["Which day did we settle on?", "What day is it again?"])
+  assistant if first_day != "" then "{day}. It was {first_day} before you moved it." else pick(["{day}.", "You said {day}."])
+  -> more
+}
+node ask_city {
+  done = append(done, "city")
+  user pick(["Where did I say it would be?", "Which city did I mention?"])
+  assistant pick(["In {city}.", "You said {city}."])
+  -> more
+}
+node ask_food {
+  done = append(done, "food")
+  user pick(["What was the allergy I mentioned?", "What do we have to leave out of the food?"])
+  assistant pick(["{capitalize(food)}. One of your guests is allergic.", "No {food}, because one guest can't eat it."])
+  -> more
+}
+node ask_pet {
+  done = append(done, "pet")
+  user pick(["Do you remember my {pet}'s name?", "Bonus question: what's my {pet} called?"])
+  assistant pick(["{pet_name}!", "Yes, {pet_name}, the one on your keyboard."])
+  -> more
+}
+node ask_name {
+  done = append(done, "name")
+  user pick(["Do you still remember my name?", "What's my name, by the way?"])
+  assistant pick(["You're {me}.", "{me}, and you're planning {an(what)}."])
+  -> more
+}
+node never {
+  missed = true
+  asked += 1
+  let gap = [text]
+  if not k_budget { gap = append(gap, "the budget") }
+  if not k_people { gap = append(gap, "how many people are coming") }
+  if not k_day { gap = append(gap, "the day") }
+  if not k_city { gap = append(gap, "where it will be") }
+  if not k_food { gap = append(gap, "any food allergies") }
+  let thing = pick(gap)
+  user if thing == "the budget" then "What did I say the budget was?" elif thing == "how many people are coming" then "How many people did I tell you are coming?" elif thing == "the day" then "Which day did I pick?" elif thing == "where it will be" then "Which city did I say it's in?" else "Which allergies did I mention?"
+  assistant pick(["You haven't told me {thing} yet. What should I put down?", "I don't think you've mentioned {thing} so far. Do you know it already?", "That hasn't come up yet, so I can't say. Tell me {thing} and I'll keep it in mind."])
+  -> more
+}
+node recap {
+  done = append(done, "recap")
+  asked += 1
+  let list = "- Event: {what}"
+  if k_day { list = list + "\n- Day: {day}" }
+  if k_city { list = list + "\n- Place: {city}" }
+  if k_people { list = list + "\n- Guests: {people}" }
+  if k_budget { list = list + "\n- Budget: ${budget}" }
+  if k_budget and k_people { list = list + "\n- Per person: ${per_head(budget, people)}" }
+  if k_food { list = list + "\n- Leave out: {food}" }
+  let open = [text]
+  if not k_day { open = append(open, "the day") }
+  if not k_city { open = append(open, "the place") }
+  if not k_people { open = append(open, "the number of guests") }
+  if not k_budget { open = append(open, "the budget") }
+  user pick(["Can you sum up what we have so far?", "Give me a quick summary of the plan.", "Where do we stand? List everything I've told you."])
+  assistant if len(open) == 0 then "Here's the plan so far:\n\n{list}\n\nThat covers the basics." else "Here's what I have:\n\n{list}\n\nStill open: {join(open, ", ")}."
+  -> more
+}
+node more {
+  -> turn when asked < 2 : 55%, thanks : 25%, end when asked >= 1 : 45%
+}
+node thanks {
+  user pick(["Perfect, thanks!", "Great, that's all for now.", "Thanks {pick(["a lot", "for keeping track", "so much"])}!"])
+  assistant pick(["You're welcome, {me}. Have a great {what}!", "Any time, {me}. Good luck with the {what}!", "Glad to help. Enjoy the {what}, {me}!"])
+  -> end
+}

@@ -1,0 +1,159 @@
+# Small tables and lists in the chat: find, add up, compare, convert, and say when
+# the table does not hold the answer.
+net data_reading
+seed 109
+share 3
+mix ask { top: 16%, total: 16%, filter: 16%, lookup: 14%, absent: 14%, to_json: 12%, rank: 12% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank cities = ["Lisbon", "Oslo", "Kyoto", "Denver", "Perth", "Quito", "Cork", "Turin", "Hanoi", "Leeds"]
+bank kinds(thing, many, unit, lo, hi) = [("Sales", "sales", "", 10, 400), ("Points", "points", "", 5, 100), ("Hours", "hours", "", 4, 60), ("Orders", "orders", "", 3, 250), ("Steps", "steps", "", 1500, 16000), ("Pages", "pages", "", 20, 700)]
+
+fn listed(xs: [text]) -> text {
+  if len(xs) == 1 { return xs[0] }
+  return "{join(slice(xs, 0, len(xs) - 1), ", ")} and {xs[len(xs) - 1]}"
+}
+# Row numbers from the largest value to the smallest.
+fn ranked(vs: [int]) -> [int] {
+  let out = [int]
+  for v in reverse(sort(vs)) { out = append(out, index_of(vs, v)) }
+  return out
+}
+
+node start {
+  tag skill = "data"
+  let n = rand(3, 7)
+  let who = sample(names, n + 1)
+  let gone = who[n]
+  who = slice(who, 0, n)
+  let kind = pick(kinds)
+  let vals = [int]
+  let where_ = [text]
+  for i in 0..n {
+    vals = append(vals, rand(kind.lo, kind.hi))
+    where_ = append(where_, pick(cities))
+  }
+  # No ties, so "the highest" is one person.
+  require len(unique(vals)) == n
+  let look = rand(0, 2)
+  let table = if look == 0 then "| Name | City | {kind.thing} |\n|---|---|---|" elif look == 1 then "name,city,{kind.many}" else ""
+  for i in 0..n {
+    let row = if look == 0 then "| {who[i]} | {where_[i]} | {vals[i]} |" elif look == 1 then "{who[i]},{where_[i]},{vals[i]}" else "{who[i]} ({where_[i]}): {vals[i]} {kind.many}"
+    table = if table == "" then row else "{table}\n{row}"
+  }
+  let order = ranked(vals)
+  let rounds = 0
+  let used = [""]
+  -> top, total, filter, lookup, absent, to_json, rank
+}
+
+fn opening(table: text, q: text) -> text { return pick(["{q}\n\n{table}", "{table}\n\n{q}", "Here's some data:\n\n{table}\n\n{q}"]) }
+
+node top {
+  tag ask = "top"
+  used = append(used, "top")
+  let hi = order[0]
+  let lo = order[n - 1]
+  let want_low = chance(0.35)
+  let at = if want_low then lo else hi
+  user opening(table, if want_low then pick(["Who has the fewest {kind.many}?", "Which person is at the bottom?"]) else pick(["Who has the most {kind.many}?", "Who's on top?"]))
+  assistant if want_low then "{who[lo]}, with {vals[lo]} {kind.many}. Next is {who[order[n - 2]]} with {vals[order[n - 2]]}." else "{who[hi]}, with {vals[hi]} {kind.many}. {who[order[1]]} comes second with {vals[order[1]]}."
+  -> next
+}
+node total {
+  tag ask = "total"
+  used = append(used, "total")
+  let all = sum(vals)
+  let sums = [text]
+  for v in vals { sums = append(sums, "{v}") }
+  let avg = chance(0.45)
+  user opening(table, if avg then pick(["What's the average number of {kind.many}?", "Average {kind.many} per person?"]) else pick(["How many {kind.many} is that in total?", "Add up the {kind.many}."]))
+  let mean = if all % n == 0 then "{all // n}" else "about {round(all / n, 1)}"
+  assistant if avg then "{join(sums, " + ")} = {all}. Divided by {n} people, that's {mean} {kind.many} each." else "{join(sums, " + ")} = {all} {kind.many}."
+  -> next
+}
+node filter {
+  tag ask = "filter"
+  used = append(used, "filter")
+  let bar = vals[order[rand(1, n - 2)]] + pick([-1, 0, 1])
+  let over = [text]
+  for i in 0..n { if vals[i] > bar { over = append(over, who[i]) } }
+  user opening(table, pick(["Who has more than {bar} {kind.many}?", "List everyone above {bar} {kind.many}.", "How many people have over {bar} {kind.many}?"]))
+  assistant if len(over) == 0 then "Nobody has more than {bar} {kind.many}." elif len(over) == 1 then "Only one person: {over[0]}." elif len(over) == n then "All {n} of them: {listed(over)}." else "{capitalize(words(len(over)))} people: {listed(over)}."
+  -> next
+}
+node lookup {
+  tag ask = "lookup"
+  used = append(used, "lookup")
+  let i1 = rand(0, n - 1)
+  let i2 = rand(0, n - 1)
+  require i1 != i2
+  let d = abs(vals[i1] - vals[i2])
+  let q = rand(0, 2)
+  user opening(table, if q == 0 then "Which city is {who[i1]} in?" elif q == 1 then "How many {kind.many} does {who[i1]} have?" else "How far apart are {who[i1]} and {who[i2]}?")
+  assistant if q == 0 then "{who[i1]} is in {where_[i1]}." elif q == 1 then "{who[i1]} has {vals[i1]} {kind.many}." else "{d} {kind.many}: {who[i1]} has {vals[i1]} and {who[i2]} has {vals[i2]}."
+  -> next
+}
+node absent {
+  tag ask = "absent"
+  used = append(used, "absent")
+  let q2 = rand(0, 2)
+  user opening(table, if q2 == 0 then pick(["How many {kind.many} does {gone} have?", "Which city is {gone} in?"]) elif q2 == 1 then "How old is {who[0]}?" else "How did {who[1]} do last year?")
+  assistant if q2 == 0 then "{gone} isn't in the data. The people listed are {listed(who)}." elif q2 == 1 then "The data doesn't say. It only has names, cities and {kind.many}." else "I can't tell from this: there's only one set of numbers and no year. {who[1]} has {vals[1]} {kind.many} here."
+  -> next
+}
+node to_json {
+  tag ask = "to_json"
+  used = append(used, "json")
+  let rows = [text]
+  for i in 0..n { rows = append(rows, "  {{\"name\": {json(who[i])}, \"city\": {json(where_[i])}, \"{kind.many}\": {vals[i]}}}") }
+  user opening(table, pick(["Turn this into JSON.", "Give me that as a JSON array, one object per person.", "Convert to JSON with the keys name, city and {kind.many}."]))
+  assistant "```json\n[\n{join(rows, ",\n")}\n]\n```"
+  -> next
+}
+node rank {
+  tag ask = "rank"
+  used = append(used, "rank")
+  let m = rand(2, n)
+  let lines = [text]
+  for i in 0..m { lines = append(lines, "{i + 1}. {who[order[i]]}: {vals[order[i]]}") }
+  user opening(table, if m == n then pick(["Sort them from highest to lowest.", "Rank everyone by {kind.many}, highest first."]) else "Give me the top {words(m)}, highest first.")
+  assistant join(lines, "\n")
+  -> next
+}
+
+node next {
+  rounds += 1
+  -> change when rounds == 1 : 30%, city when rounds < 3 and not "city" in used : 20%, share_of when rounds < 3 and not "share" in used : 15%, end : 40%
+}
+node change {
+  let j = rand(0, n - 1)
+  let new = rand(kind.lo, kind.hi)
+  require not new in vals
+  let old = vals[j]
+  let old_top = who[order[0]]
+  let changed = [int]
+  for i in 0..n { changed = append(changed, if i == j then new else vals[i]) }
+  vals = changed
+  order = ranked(vals)
+  user pick(["Correction: {who[j]} has {new}, not {old}. Who's on top now?", "I made a typo, {who[j]} should be {new}. Who has the most now, and what's the new total?"])
+  assistant if who[order[0]] == old_top then "Still {old_top}, with {vals[order[0]]}. The total is now {sum(vals)} instead of {sum(vals) - new + old}." else "Now it's {who[order[0]]} with {vals[order[0]]}, ahead of {who[order[1]]} with {vals[order[1]]}. The total is now {sum(vals)} instead of {sum(vals) - new + old}."
+  -> next
+}
+node city {
+  used = append(used, "city")
+  let c = pick(where_)
+  let there = [text]
+  let sum_there = 0
+  for i in 0..n { if where_[i] == c { there = append(there, who[i])  sum_there += vals[i] } }
+  user pick(["And who's in {c}?", "Which of them are in {c}, and how many {kind.many} do they have together?"])
+  assistant if len(there) == 1 then "Just {there[0]}, with {sum_there} {kind.many}." else "{listed(there)}. Together they have {sum_there} {kind.many}."
+  -> next
+}
+node share_of {
+  used = append(used, "share")
+  let s = rand(0, n - 1)
+  user pick(["What percentage of the total is {who[s]}'s?", "How big is {who[s]}'s share?"])
+  assistant "{vals[s]} out of {sum(vals)}, which is {round(100 * vals[s] / sum(vals), 1)}%."
+  -> next
+}

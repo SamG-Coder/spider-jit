@@ -196,7 +196,7 @@ impl Engine {
                             let mut line = String::with_capacity(body.len() + 64);
                             line.push('{');
                             if !o.bare {
-                                line += &format!("\"id\": \"{}-{}\", ", self.seed, pulse);
+                                line += &format!("\"id\": \"{}{}-{}\", ", o.label, self.seed, pulse);
                             }
                             line += &body;
                             if !o.bare && !tags.is_empty() {
@@ -278,6 +278,8 @@ pub struct Options {
     pub threads: usize,
     pub format: Format,
     pub rules: Rules,
+    /// Goes in front of every id, to tell the programs of a blend apart.
+    pub label: String,
     /// Leave out `id` and `meta`.
     pub bare: bool,
 }

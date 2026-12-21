@@ -1,0 +1,138 @@
+# Customer support under written rules. The rules change from chat to chat, so the bot has to
+# read them: what is allowed, what it costs, and how to say no.
+net support
+seed 107
+share 3
+mix case { refund_ok: 24%, too_late: 20%, faulty: 16%, not_found: 12%, policy: 16%, off_topic: 12% }
+
+bank shops = ["Pine & Co", "Northlight", "Kettle House", "Bluebird Goods", "Harbour Supply", "Fable Home"]
+bank goods = ["kettle", "desk lamp", "backpack", "rug", "blender", "wall clock", "office chair", "duvet", "coat rack", "speaker"]
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Noor", "Yuki", "Mateo", "Amara", "Omar", "Hana"]
+
+tool find_order(order_id: text) "Look up an order by its number."
+tool start_refund(order_id: text, amount: real) "Refund an amount in dollars to the original payment method."
+tool open_ticket(order_id: text, reason: text) "Hand the case to a human colleague."
+
+fn money(c: int) -> text { return if c % 100 == 0 then "${c // 100}" else "${c / 100:.2}" }
+
+node start {
+  tag skill = "support"
+  let shop = pick(shops)
+  let days_ok = pick([14, 21, 30, 45, 60])
+  let fee = pick([0, 0, 5, 10, 15])
+  let free_from = rand(3, 12) * 10
+  let item = pick(goods)
+  let price = rand(6, 90) * 400
+  let me = pick(names)
+  let id = "{pick(["A", "B", "K", "R"])}{rand(1000, 9999)}"
+  let age = rand(1, 90)
+  let cut = price * fee // 100
+  let back = price - cut
+  let rules = "- Unused items can be returned within {days_ok} days of delivery.\n- {if fee == 0 then "Returns are free of charge." else "A {fee}% restocking fee is taken off the refund."}\n- Faulty items are refunded in full at any time, with no fee.\n- Shipping is free from ${free_from}."
+  let bad_id = false
+  system "You are the support assistant of {shop}. {pick(["Follow these rules exactly:", "Our policy:", "These are the rules:"])}\n{rules}\n{pick(["Look an order up before you promise anything.", "Never promise something the rules don't allow.", "Always check the order first."])}"
+  -> refund_ok, too_late, faulty, not_found, policy, off_topic
+}
+
+node hello {
+  user pick(["Hi, I'd like to return my {item}. The order number is {id}.", "I want my money back for the {item} I bought, order {id}. It's unused.", "Hello, {me} here. Can I send back the unused {item} from order {id}?"])
+  -> lookup
+}
+node refund_ok { tag case = "refund_ok"  require age <= days_ok  -> hello }
+node too_late { tag case = "too_late"  require age > days_ok  -> hello }
+node faulty {
+  tag case = "faulty"
+  let fault = pick(["stopped working", "arrived broken", "makes a strange noise", "fell apart"])
+  user pick(["The {item} from order {id} {fault}. What can you do?", "My {item} {fault}. Order number {id}. I'd like a refund."])
+  -> lookup_faulty
+}
+node lookup {
+  call find_order(order_id: id)
+  result "{{\"order_id\": \"{id}\", \"item\": \"{item}\", \"price\": {price / 100:.2}, \"delivered_days_ago\": {age}}}"
+  -> offer when age <= days_ok, refuse when age > days_ok
+}
+node offer {
+  let left = days_ok - age
+  assistant "{pick(["Yes, you can return it.", "That's no problem."])} The {item} was delivered {age} {plural(age, "day")} ago, within our {days_ok}-day limit{if left == 0 then ", which ends today" else ""}. {if fee == 0 then "You'd get the full {money(price)} back." else "You'd get {money(back)} back: {money(price)} minus the {fee}% restocking fee of {money(cut)}."} Shall I start the refund?"
+  -> yes : 75%, why_fee when fee > 0 : 25%
+}
+node why_fee {
+  let asks_why = chance(0.5)
+  user if asks_why then pick(["Why do I have to pay {money(cut)}?", "What is that {money(cut)} for?"]) else pick(["Can you drop the fee?", "Can't you waive the {money(cut)}?"])
+  assistant "{if asks_why then "It's our {fee}% restocking fee, which applies" else "I'm afraid I can't: the {fee}% fee applies"} to every return of an unused item. It would only be waived if the {item} were faulty. Would you still like to go ahead for {money(back)}?"
+  -> yes : 70%, no : 30%
+}
+node yes {
+  user pick(["Yes, please.", "Go ahead.", "Sure, do it."])
+  call start_refund(order_id: id, amount: back / 100)
+  result "{{\"status\": \"ok\", \"refunded\": {back / 100:.2}}}"
+  assistant pick(["Done. {money(back)} is on its way to your original payment method.", "I've refunded {money(back)} for order {id}. It goes back to the card or account you paid with."])
+}
+node no {
+  user pick(["No, I'll keep it then.", "Let me think about it."])
+  let more_time = days_ok - age
+  assistant if more_time > 0 then "Of course. You have {more_time} more {plural(more_time, "day")} to decide." else "Of course. Just note that today is the last day for this return."
+}
+node refuse {
+  let over = age - days_ok
+  assistant "I'm sorry, but I can't take it back. The {item} was delivered {age} days ago and returns close after {days_ok} days, so this is {over} {plural(over, "day")} too late. If it turns out to be faulty, that's different: faulty items are refunded in full at any time."
+  -> push : 55%, accept : 20%, is_faulty : 25%
+}
+node push {
+  user pick(["Come on, it's only {over} {plural(over, "day")}. Just make an exception.", "That's ridiculous. I want my money back now.", "Another shop would do this for me."])
+  assistant pick(["I understand that's frustrating, but I can't go beyond the {days_ok}-day limit. I can pass your case to a colleague who may look at it again. Would you like that?", "I know it's disappointing. The {days_ok}-day limit applies to everyone, so I can't refund it myself. Shall I hand this to a colleague?"])
+  -> ticket : 65%, accept : 35%
+}
+node ticket {
+  user pick(["Yes, do that.", "Fine, pass it on."])
+  call open_ticket(order_id: id, reason: "Return requested {over} {plural(over, "day")} after the {days_ok}-day limit")
+  result "{{\"ticket\": \"T-{rand(100, 999)}\", \"status\": \"open\"}}"
+  assistant "I've passed it on. A colleague will look at order {id} and get back to you. I can't promise that the answer will be different."
+}
+node accept {
+  user pick(["Okay, I understand.", "Alright, thanks anyway."])
+  assistant pick(["Thank you for understanding. Is there anything else I can help with?", "Thanks for your patience. I hope the {item} still serves you well."])
+}
+node is_faulty {
+  user pick(["Well, it's actually broken too. It won't turn on or hold together.", "To be honest, it's also faulty. That's why I want to return it."])
+  call start_refund(order_id: id, amount: price / 100)
+  result "{{\"status\": \"ok\", \"refunded\": {price / 100:.2}}}"
+  assistant "Then the time limit doesn't matter. I've refunded the full {money(price)}, with no fee. I'm sorry about the faulty {item}."
+}
+node lookup_faulty {
+  call find_order(order_id: id)
+  result "{{\"order_id\": \"{id}\", \"item\": \"{item}\", \"price\": {price / 100:.2}, \"delivered_days_ago\": {age}}}"
+  call start_refund(order_id: id, amount: price / 100)
+  result "{{\"status\": \"ok\", \"refunded\": {price / 100:.2}}}"
+  assistant "I'm sorry about that. Faulty items are refunded in full{if age > days_ok then ", even after the {days_ok}-day return limit" else ""}, so I've sent {money(price)} back to your original payment method{if fee > 0 then ", without the usual {fee}% fee" else ""}."
+}
+node not_found {
+  tag case = "not_found"
+  let digits = slice(id, 1, 5)
+  let wrong_id = slice(id, 0, 1) + slice(digits, 1, 2) + slice(digits, 0, 1) + slice(digits, 2, 4)
+  require wrong_id != id
+  user pick(["Where can I return the {item} from order {wrong_id}? It's unused.", "I'd like to return an unused {item}, order {wrong_id}."])
+  call find_order(order_id: wrong_id)
+  result "{{\"error\": \"no such order\"}}"
+  assistant pick(["I can't find an order {wrong_id}. Could you check the number? It's in your confirmation email.", "There's no order {wrong_id} in our system. Could two digits be swapped?"])
+  user pick(["Sorry, it's {id}.", "Oh, {id}. My mistake."])
+  -> lookup
+}
+node policy {
+  tag case = "policy"
+  let spend = rand(1, 150)
+  let kind = rand(0, 3)
+  user if kind == 0 then pick(["How long do I have to return something?", "What's your return window?"]) elif kind == 1 then "Do I pay for shipping if I order for ${spend}?" elif kind == 2 then "If I return an unused {item} that cost {money(price)}, how much do I get back?" else "Do you price match other shops?"
+  let short = free_from - spend
+  assistant if kind == 0 then "{days_ok} days from delivery, as long as the item is unused. {if fee > 0 then "A {fee}% restocking fee is taken off the refund. " else ""}Faulty items can come back at any time." elif kind == 1 then (if short <= 0 then "No, shipping is free from ${free_from}, so an order of ${spend} ships free." else "Yes. Shipping is free from ${free_from}, so you're ${short} short.") elif kind == 2 then (if fee == 0 then "The full {money(price)}, if you return it within {days_ok} days of delivery." else "{money(back)}. That's {money(price)} minus the {fee}% restocking fee of {money(cut)}, if you return it within {days_ok} days of delivery.") else "I don't have any information about price matching, so I can't promise it. I can help with returns, refunds and shipping."
+}
+node off_topic {
+  tag case = "off_topic"
+  user pick(["Can you help me with my homework?", "What do you think of the new football coach?", "Write me a poem about the sea.", "Which laptop should I buy?", "Can you recommend a good film?", "What's the capital of {pick(["France", "Peru", "Kenya", "Japan"])}?", "Tell me a joke about {pick(["cats", "Mondays", "trains", "cheese"])}."])
+  assistant pick(["I'm only here for {shop} orders, so I can't help with that one. Is there an order, return or delivery I can look into?", "That's outside what I can do here. I can help with {shop} orders, returns and shipping, though."])
+  -> back_on : 50%, end : 50%
+}
+node back_on {
+  user pick(["Okay. How long do I have to send something back?", "Right. What's the return limit?"])
+  assistant "{days_ok} days from delivery for unused items{if fee > 0 then ", with a {fee}% restocking fee" else ", free of charge"}. Faulty ones can come back at any time."
+}

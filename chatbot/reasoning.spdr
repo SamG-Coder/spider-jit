@@ -1,0 +1,214 @@
+# Everyday maths with working, then a follow-up: a changed number, a doubt, or a check.
+net reasoning
+seed 102
+share 4
+mix topic { bill: 16%, discount: 16%, trip: 16%, recipe: 12%, savings: 14%, rate: 14%, change: 12% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva", "Noor", "Yuki", "Mateo", "Amara", "Finn", "Lucia", "Omar", "Hana", "Pablo", "Greta"]
+bank things = ["a jacket", "a desk lamp", "a backpack", "headphones", "a coffee machine", "running shoes", "a tent", "a keyboard", "a bookshelf", "a winter coat"]
+bank dishes(name, item, unit) = [("pancakes", "flour", "g"), ("tomato soup", "tomatoes", "g"), ("curry", "coconut milk", "ml"), ("bread", "flour", "g"), ("lemonade", "water", "ml"), ("risotto", "rice", "g"), ("fried rice", "rice", "g")]
+bank goals = ["a bike", "a holiday", "a new laptop", "a guitar", "a camera", "a sofa"]
+
+fn money(cents: int) -> text { return if cents % 100 == 0 then "${cents // 100:,}" else "${cents / 100:,.2}" }
+fn clock(minutes: int) -> text {
+  let h = minutes // 60
+  let m = minutes % 60
+  if h == 0 { return "{m} {plural(m, "minute")}" }
+  if m == 0 { return "{h} {plural(h, "hour")}" }
+  return "{h} {plural(h, "hour")} and {m} {plural(m, "minute")}"
+}
+
+node start {
+  let who = pick(names)
+  let first = ""
+  let again = ""
+  let wrong = ""
+  let why = ""
+  let round_two = false
+  let old = ""
+  let total = rand(24, 260) * 50
+  let tip = pick([10, 12, 15, 18, 20])
+  let n = rand(2, 9)
+  let price = rand(20, 300) * 100
+  let off = pick([10, 15, 20, 25, 30, 40, 50])
+  let more = pick([5, 10, 20])
+  let item = pick(things)
+  let speed = rand(8, 24) * 5
+  let km = rand(12, 130) * 5
+  let stop = pick([0, 10, 15, 20, 30, 45])
+  let dish = pick(dishes)
+  let from = rand(2, 6)
+  let to = rand(2, 15)
+  let amount = from * rand(3, 40) * 5
+  let goal = rand(15, 160) * 10
+  let have = rand(0, 12) * 10
+  let week = rand(3, 24) * 5
+  let aim = pick(goals)
+  let workers = rand(2, 9)
+  let hours = rand(2, 12)
+  let team = rand(2, 14)
+  let job = pick(["paint a hall", "pack an order", "clear a field", "set up a stage", "stuff the envelopes"])
+  let before = rand(4, 90) * 10
+  let after = rand(4, 120) * 10
+  let what = pick(["rent", "a yearly pass", "visitors to the site", "monthly sales", "the number of members", "the electricity bill"])
+  -> bill, discount, trip, recipe, savings, rate, change
+}
+
+node bill {
+  let topic = "bill"
+  user pick(["The bill is {money(total)}. We want to add {tip}% tip and split it {n} ways. How much does each of us pay?", "{n} of us are sharing a {money(total)} dinner and leaving a {tip}% tip. What's each share?", "How much is it per person if {n} people split {money(total)} plus {tip}% tip evenly?"])
+  -> bill_work
+}
+node bill_work {
+  let extra = total * tip // 100
+  require total * tip % 100 == 0 and (total + extra) % n == 0
+  let each = (total + extra) // n
+  let answer = "{money(each)} each"
+  first = "The tip is {tip}% of {money(total)} = {money(extra)}, so the total is {money(total + extra)}. Split {n} ways, that's **{answer}**."
+  wrong = money(total // n)
+  why = "{wrong} is {money(total)} split {n} ways, before the tip"
+  if total % n != 0 { why = "" }
+  -> say when not round_two, say_two when round_two
+}
+
+node discount {
+  let topic = "discount"
+  user pick(["{who} is buying {item} priced at {money(price)}. It's {off}% off, and a coupon takes another {more}% off the reduced price. What does {who} pay?", "What's the final price of {item} at {money(price)} with {off}% off and then an extra {more}% off at the till?"])
+  -> discount_work
+}
+node discount_work {
+  let once = price * (100 - off) // 100
+  require price * (100 - off) % 100 == 0 and once * (100 - more) % 100 == 0
+  let twice = once * (100 - more) // 100
+  let answer = money(twice)
+  first = "After {off}% off: {money(price)} x {(100 - off) / 100} = {money(once)}. Then {more}% off that: {money(once)} x {(100 - more) / 100} = **{answer}**.\n\nThe discounts apply one after the other, so together they take off {100 - (100 - off) * (100 - more) / 100}%, not {off + more}%."
+  wrong = money(price * (100 - off - more) // 100)
+  why = "{wrong} comes from adding the two discounts to get {off + more}%, but the second one only applies to the reduced price"
+  -> say when not round_two, say_two when round_two
+}
+
+node trip {
+  let topic = "trip"
+  user if stop > 0 then pick(["How long does it take to drive {km} km at {speed} km/h with one {stop}-minute stop?", "{who} drives {km} km at a steady {speed} km/h and takes a {stop}-minute break. How long is the whole trip?"]) else pick(["How long does it take to drive {km} km at {speed} km/h?", "If I average {speed} km/h, how long will {km} km take?"])
+  -> trip_work
+}
+node trip_work {
+  # Only times that two decimals show exactly.
+  require km * 100 % speed == 0 and km * 60 % speed == 0
+  let mins = km * 60 // speed
+  let answer = clock(mins + stop)
+  first = if mins % 60 == 0 then "Driving takes {km} / {speed} = {clock(mins)}." else "Driving takes {km} / {speed} = {mins / 60:.2} hours, which is {clock(mins)}."
+  if stop > 0 { first = first + " Add the {stop}-minute stop and the trip takes **{answer}**." } elif mins % 60 == 0 { first = "{km} / {speed} = {km // speed}, so it takes **{answer}**." } else { first = first + " So the answer is **{answer}**." }
+  wrong = clock(mins + stop + pick([-30, -20, 20, 30, 60]))
+  why = ""
+  require mins + stop > 40
+  -> say when not round_two, say_two when round_two
+}
+
+node recipe {
+  let topic = "recipe"
+  require to != from
+  user pick(["My {dish.name} recipe uses {amount} {dish.unit} of {dish.item} for {from} people. How much do I need for {to}?", "A {dish.name} recipe for {from} calls for {amount} {dish.unit} of {dish.item}. I'm cooking for {to}. How much {dish.item} is that?"])
+  -> recipe_work
+}
+node recipe_work {
+  require to != from
+  let per = amount // from
+  let answer = "{per * to:,} {dish.unit}"
+  first = "Per person it's {amount} / {from} = {per} {dish.unit}. For {to} people: {per} x {to} = **{answer}** of {dish.item}."
+  wrong = "{amount + (to - from) * 10:,} {dish.unit}"
+  why = "the amount has to grow in proportion, {per} {dish.unit} for every person"
+  require per != 10 and amount + (to - from) * 10 > 0
+  -> say when not round_two, say_two when round_two
+}
+
+node savings {
+  let topic = "savings"
+  require goal - have > week * 2
+  user if have > 0 then "I want to buy {aim} for ${goal:,}. I have ${have} and can save ${week} a week. How many weeks will it take?" else "I'm saving for {aim} that costs ${goal:,}. If I put away ${week} a week, how many weeks do I need?"
+  -> savings_work
+}
+node savings_work {
+  let left = goal - have
+  require left > week
+  let weeks = (left + week - 1) // week
+  let answer = "{weeks} weeks"
+  let lead = if have > 0 then "You still need ${goal:,} - ${have} = ${left:,}. " else ""
+  first = if left % week == 0 then "{lead}${left:,} / ${week} = **{answer}** exactly." else "{lead}${left:,} / ${week} = {round(left / week, 1)}, and you can't save for part of a week, so it takes **{answer}**. After {weeks - 1} weeks you'd still be ${left - (weeks - 1) * week} short."
+  wrong = if left % week == 0 then "{weeks + 1} weeks" else "{weeks - 1} weeks"
+  why = if left % week == 0 then "" else "{weeks - 1} weeks gets you ${(weeks - 1) * week:,}, which is still ${left - (weeks - 1) * week} short"
+  require weeks > 2
+  -> say when not round_two, say_two when round_two
+}
+
+node rate {
+  let topic = "rate"
+  user pick(["It takes {workers} people {hours} hours to {job}. How long would {team} people need at the same pace?", "{workers} people can {job} in {hours} hours. How many hours would it take {team} people?"])
+  -> rate_work
+}
+node rate_work {
+  require workers != team and workers * hours * 60 % team == 0
+  let work = workers * hours
+  let answer = clock(work * 60 // team)
+  first = "The whole job is {workers} x {hours} = {work} person-hours. Shared by {team} people that's {work} / {team} = **{answer}**."
+  wrong = clock(hours * team * 60 // workers)
+  why = "with {wrong}, {if team > workers then "more people would take longer" else "fewer people would finish sooner"}, which can't be right at the same pace"
+  require wrong != answer
+  -> say when not round_two, say_two when round_two
+}
+
+node change {
+  let topic = "change"
+  user pick(["{capitalize(what)} went from {before} to {after}. What's the percentage change?", "By what percentage did {what} change if it was {before} and is now {after}?"])
+  -> change_work
+}
+node change_work {
+  let gap = after - before
+  require gap != 0 and abs(gap) * 1000 % before == 0
+  let pct = abs(gap) * 100 / before
+  let answer = "{if gap > 0 then "an increase" else "a decrease"} of {pct}%"
+  first = "The difference is {after} - {before} = {gap}. Compared with the starting value: {abs(gap)} / {before} = {pct}%, so that's **{answer}**."
+  wrong = "{round(abs(gap) * 100 / after)}%"
+  why = "{wrong} is the difference divided by the new value, {after}; a change is measured against the old one, {before}"
+  require round(abs(gap) * 100 / after) != round(pct) and abs(gap) * 100 % after == 0
+  -> say when not round_two, say_two when round_two
+}
+
+node say {
+  old = answer
+  assistant first
+  -> doubt : 22%, agree : 12%, what_if : 38%, check : 10%, done : 18%
+}
+node doubt {
+  user pick(["Are you sure? I got {wrong}.", "Hmm, my friend says it's {wrong}.", "I think that's wrong. Shouldn't it be {wrong}?"])
+  assistant if why == "" then pick(["I've checked it again and it does come to {answer}. If you show me how you got {wrong}, I can help find the difference.", "Yes, I'm sure: {answer}. Want to go through your steps together?"]) else pick(["Yes, it's {answer}. {capitalize(slice(why, 0, 1))}{slice(why, 1, len(why))}.", "I'd stand by {answer}: {why}."])
+  -> done
+}
+node agree {
+  user pick(["I got {answer} as well. Is that right?", "Great, that's what I had too: {answer}.", "So {answer}? That matches my own working.", "My calculator also says {answer}, so we're good?"])
+  assistant pick(["Yes, {answer} is right.", "Exactly, {answer}. Well done.", "Yes, that's correct."])
+  -> done
+}
+node check {
+  user pick(["Can you give me just the number?", "Short version?", "Just the final answer, please."])
+  assistant capitalize(slice(answer, 0, 1)) + slice(answer, 1, len(answer)) + "."
+  -> done
+}
+node what_if {
+  round_two = true
+  -> w_bill when topic == "bill", w_discount when topic == "discount", w_trip when topic == "trip", w_recipe when topic == "recipe", w_savings when topic == "savings", w_rate when topic == "rate", w_change when topic == "change"
+}
+node w_bill { let n0 = n  n = rand(2, 9)  require n != n0  user pick(["And if there were {n} of us?", "What if we split it {n} ways instead?"])  -> bill_work }
+node w_discount { let o0 = off  off = pick([10, 15, 20, 25, 30, 40, 50])  require off != o0  user pick(["What if the first discount were {off}%?", "And with {off}% off instead of {o0}%?"])  -> discount_work }
+node w_trip { let s0 = speed  speed = rand(8, 24) * 5  require speed != s0  user pick(["And at {speed} km/h?", "What if I drove at {speed} km/h instead?"])  -> trip_work }
+node w_recipe { let t0 = to  to = rand(2, 20)  require to != t0  user pick(["What about for {to} people?", "And for {to}?"])  -> recipe_work }
+node w_savings { let k0 = week  week = rand(3, 30) * 5  require week != k0  user pick(["What if I save ${week} a week?", "And with ${week} a week instead?"])  -> savings_work }
+node w_rate { let m0 = team  team = rand(2, 16)  require team != m0  user pick(["And with {team} people?", "What if there were {team} of them?"])  -> rate_work }
+node w_change { let a0 = after  after = rand(4, 120) * 10  require after != a0  user pick(["What if it had gone to {after} instead?", "And if the new number were {after}?"])  -> change_work }
+node say_two { require answer != old  assistant first  -> doubt_two : 20%, done : 80% }
+node doubt_two {
+  user pick(["So not the same as before, right?", "Different from the first one, then?", "Compare that with the first one?"])
+  assistant "Yes: {old} before, {answer} now."
+  -> done
+}
+node done { tag skill = "reasoning"  tag topic = topic }
