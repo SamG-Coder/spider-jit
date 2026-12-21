@@ -1,0 +1,24 @@
+[package]
+name = "spider"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/SamG-Coder/spider-jit"
+description = "A native, JIT-compiled neural-net language whose programs generate LLM data"
+
+[lib]
+name = "spider"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spider"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.dev]
+opt-level = 1

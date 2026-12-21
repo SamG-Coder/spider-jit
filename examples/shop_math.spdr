@@ -1,0 +1,74 @@
+# Word problems whose answers are computed, never guessed.
+# The net starts out wasting pulses on impossible stories and learns not to.
+
+net shop_math
+seed 42
+learn 60000 { entropy: 0.15 }
+
+bank people = ["Ava", "Liam", "Noor", "Mateo", "Yuki", "Priya", "Tom", "Zanele"]
+bank goods(name, low, high) = [
+  ("pencil", 1, 3), ("apple", 1, 2), ("notebook", 3, 8),
+  ("mug", 5, 12), ("puzzle", 9, 20), ("lamp", 15, 40),
+]
+
+node start {
+  let who = pick(people)
+  let item = pick(goods)
+  let price = rand(item.low, item.high)
+  let n = rand(2, 12)
+  let cash = rand(1, 12) * 10
+  let cost = price * n
+  let steps = "{n} {plural(n, item.name)} at ${price} each cost {n} * {price} = {cost} dollars."
+  -> total : ~(h), change : ~(h), split : ~(h), most : ~(h)
+}
+
+# What the net can see when it picks a story. It has to discover for itself that
+# "split" needs a cost that divides evenly and "change" needs enough cash.
+layer h[8] = tanh(~((cash - cost) / 20, (cash - price) / 20, cost % 2 == 0, cost % 3 == 0, cost % 5 == 0))
+
+node total {
+  let kind = "total"
+  let ask = pick(["How much does {who} pay?", "What is the total cost?", "How many dollars is that altogether?"])
+  let answer = cost
+  -> write
+}
+
+node change {
+  let kind = "change"
+  require cash > cost
+  let ask = "{who} hands over ${cash}. How much change does {who} get?"
+  let answer = cash - cost
+  let steps = "{steps} {cash} - {cost} = {answer}."
+  -> write
+}
+
+node split {
+  let kind = "split"
+  let fits = [int]
+  for f in 2..=6 { if cost % f == 0 { fits = append(fits, f) } }
+  require len(fits) > 0
+  let friends = pick(fits)
+  let ask = "{who} and some friends, {friends} people in all, share the cost equally. How much does each person pay?"
+  let answer = cost // friends
+  let steps = "{steps} Shared by {friends}: {cost} / {friends} = {answer}."
+  -> write
+}
+
+node most {
+  let kind = "most"
+  require cash >= price
+  let ask = "{who} then finds ${cash} more. How many extra {plural(2, item.name)} can {who} buy with it?"
+  let answer = cash // price
+  let steps = "Each {item.name} costs ${price}. {cash} // {price} = {answer}, so that is the most whole {plural(2, item.name)}."
+  -> write
+}
+
+node write {
+  user """
+    {who} buys {n} {plural(n, item.name)} for ${price} each.
+    {ask}
+    """
+  assistant "{steps}\nAnswer: {answer}"
+  tag kind = kind
+  reward rarity(kind)      # keep the four kinds evenly mixed
+}

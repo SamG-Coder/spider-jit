@@ -1,0 +1,68 @@
+# Multi-turn tool use. The "tools" are worked out right here in the program,
+# so every result, retry and final answer agrees with every other.
+
+net tool_calls
+seed 7
+
+tool get_weather(city: text, day: text) "Forecast for a city on a day."
+tool convert_temp(value: real, to: text) "Convert a temperature; `to` is C or F."
+tool send_note(to: text, body: text) "Send a short note to a contact."
+
+bank cities(name, base) = [("Oslo", 4), ("Cairo", 31), ("Lima", 19), ("Osaka", 17), ("Perth", 24), ("Quito", 14)]
+bank days = ["today", "tomorrow", "on Friday", "on Sunday"]
+bank friends = ["Sam", "Rosa", "Idris", "Mei"]
+bank skies = ["sunny", "cloudy", "rainy", "windy"]
+
+fn to_f(c: int) -> real { return round(c * 9 / 5 + 32, 1) }
+
+node start {
+  let city = pick(cities)
+  let day = pick(days)
+  let tries = 0
+  let units = "C"
+  system pick(["You are a helpful assistant with access to tools.", "Use the tools when they help. Be brief."])
+  user pick([
+    "What's the weather in {city.name} {day}?",
+    "How warm will it be in {city.name} {day}?",
+    "I'm heading to {city.name} {day}. What should I expect?",
+  ])
+  -> ask
+}
+
+node ask {
+  call get_weather(city: city.name, day: day)
+  tries += 1
+  -> flaky when tries < 3 : 20%, report : 80%
+}
+
+# The service fails sometimes; jump straight back and try again.
+node flaky {
+  result r"""{"error": "timeout"}"""
+  -> ask
+}
+
+node report {
+  let temp = city.base + rand(-6, 6)
+  let sky = pick(skies)
+  result "{{\"temp_c\": {temp}, \"sky\": {json(sky)}}}"
+  assistant "Expect {an(sky)} day in {city.name} {day}, around {temp}°C."
+  -> end : 40%, fahrenheit when units == "C" : 30%, tell : 30%
+}
+
+node fahrenheit {
+  units = "F"
+  user pick(["In Fahrenheit?", "Can you give me that in °F?"])
+  call convert_temp(value: temp, to: "F")
+  result "{to_f(temp)}"
+  assistant "That's about {to_f(temp)}°F."
+  -> end : 50%, tell : 50%
+}
+
+node tell {
+  let who = pick(friends)
+  let shown = if units == "C" then "{temp}°C" else "{to_f(temp)}°F"
+  user "Let {who} know."
+  call send_note(to: who, body: "{city.name} {day}: {sky}, {shown}")
+  result "{{\"ok\": true}}"
+  assistant "Done, I've told {who}."
+}

@@ -1,0 +1,64 @@
+# Preference pairs: "what does this code print?" with a right answer and a believable
+# wrong one. The program really runs the snippet it writes, so the right answer is right.
+
+net code_trace
+seed 3
+
+bank names = ["total", "acc", "x", "n", "value", "result"]
+
+node start {
+  let v = pick(names)
+  let x = rand(1, 9)
+  let slip = x            # what someone making one mistake would get
+  let code = "{v} = {x}\n"
+  let left = rand(2, 5)
+  let wrong_at = rand(1, left)
+  -> more
+}
+
+# One tangled hub: build a line, run it, come back for another.
+node more {
+  -> done when left == 0, plus when left > 0, times when left > 0 : 60%, loop when left > 0, branch when left > 0
+}
+
+node plus {
+  let k = rand(2, 9)
+  code += "{v} += {k}\n"
+  x += k
+  slip += if left == wrong_at then k - 1 else k
+  -> next
+}
+node times {
+  let k = rand(2, 4)
+  code += "{v} *= {k}\n"
+  x *= k
+  slip = if left == wrong_at then slip + k else slip * k
+  -> next
+}
+node loop {
+  let times_round = rand(2, 5)
+  let k = rand(1, 3)
+  code += "for i in range({times_round}):\n    {v} += i * {k}\n"
+  for i in 0..times_round { x += i * k }
+  # The classic mistake: counting 1..n where Python counts 0..n-1.
+  if left == wrong_at { for i in 1..=times_round { slip += i * k } }
+  else { for i in 0..times_round { slip += i * k } }
+  -> next
+}
+node branch {
+  let k = rand(2, 5)
+  code += "if {v} % {k} == 0:\n    {v} //= {k}\nelse:\n    {v} -= 1\n"
+  x = if x % k == 0 then x // k else x - 1
+  slip = if (slip % k == 0) != (left == wrong_at) then slip // k else slip - 1
+  -> next
+}
+node next { left -= 1  -> more }
+
+node done {
+  require slip != x and abs(x) < 10000
+  code += "print({v})"
+  user "What does this Python program print?\n\n```python\n{code}\n```"
+  assistant "{x}"
+  rejected "{slip}"
+  tag lines = count(split(code, ""), "\n") + 1
+}
