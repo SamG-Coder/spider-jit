@@ -1,13 +1,13 @@
 //! From a checked module to data: compile, practise, compile again, then run on every core.
 
+use crate::clean::{count_pieces, traits, Common, Filter, Part, Rules, Traits, Verdict};
 use crate::ir::Module;
 use crate::jit::{compile, Code};
 use crate::learn::{learn, Report};
 use crate::output::{self, Format};
 use crate::runtime::{trap, Ctx};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 pub const STACK: usize = 64 << 20;
@@ -117,14 +117,18 @@ impl Engine {
         ctx
     }
 
-    fn pulse(&self, ctx: &mut Ctx, p: u64, format: Format, tools: &str) -> Outcome {
+    fn pulse(&self, ctx: &mut Ctx, p: u64, o: &Options, tools: &str, common: &Common) -> Outcome {
         ctx.reset(self.seed, p);
         unsafe {
             self.code.run(ctx);
             let fault = |line, why| Outcome::Fault(Fault { line, why, pulse: p, practice: false });
             match ctx.trap {
-                0 => match (output::body(ctx, &self.module, format, tools), output::tags(ctx)) {
-                    (Ok(body), Ok(tags)) => Outcome::Sample(body, tags),
+                0 => match (output::body(ctx, &self.module, o.format, tools), output::tags(ctx)) {
+                    (Ok(body), Ok(tags)) => {
+                        let (asked, said) = output::question(ctx);
+                        let t = traits(&self.module, &o.rules, self.seed, &body, &asked, &said, common, &tags);
+                        Outcome::Sample(Box::new((body, tags, t)))
+                    }
                     (Err(e), _) | (_, Err(e)) => fault(0, e),
                 },
                 trap::REJECT => Outcome::Rejected(ctx.line as u32),
@@ -135,23 +139,27 @@ impl Engine {
 
     /// Makes samples until `want` are accepted, passing each record to `sink` in pulse order.
     /// The same program and seed give the same records whatever the number of threads.
-    pub fn generate(&self, o: &Options, sink: &mut dyn FnMut(&str) -> std::io::Result<()>) -> std::io::Result<Summary> {
+    pub fn generate(&self, o: &Options, sink: &mut dyn FnMut(&str, Part) -> std::io::Result<()>) -> std::io::Result<Summary> {
         let start = Instant::now();
         let tools = output::tools_json(&self.module.tools);
+        let common = if o.rules.similar.is_some() { self.first_look() } else { Common::new() };
         let mut sum = Summary::default();
-        let mut seen = HashSet::new();
+        let mut filter = Filter::new(&self.module, &o.rules, o.count);
+        let mut stretch = 1.0;
         let mut next = 0u64;
         let mut dry = 0;
         'all: while sum.samples < o.count {
             let rate = (sum.samples + 1) as f64 / (sum.pulses + 1) as f64;
-            let guess = ((o.count - sum.samples) as f64 / rate * 1.05) as u64 + 16;
+            let guess = ((o.count - sum.samples) as f64 / rate * 1.05 * stretch) as u64 + 16;
+            // The last few of a rare kind take longer than the average so far suggests.
+            stretch *= 1.5;
             let round = guess.clamp(64, o.threads as u64 * 8192);
             let share = round.div_ceil(o.threads as u64);
             let work = |from: u64| {
                 note_stack();
                 let mut hits = vec![];
                 let mut ctx = self.ctx(&mut hits);
-                (from..from + share).map(|p| self.pulse(&mut ctx, p, o.format, &tools)).collect::<Vec<_>>()
+                (from..from + share).map(|p| self.pulse(&mut ctx, p, o, &tools, &common)).collect::<Vec<_>>()
             };
             let parts: Vec<Vec<Outcome>> = std::thread::scope(|s| {
                 let work = &work;
@@ -177,10 +185,14 @@ impl Engine {
                         sum.rejected += 1;
                         *sum.rejected_at.entry(line).or_insert(0) += 1;
                     }
-                    Outcome::Sample(body, tags) => {
-                        if !o.duplicates && !seen.insert(fingerprint(&body)) {
-                            sum.duplicates += 1;
-                        } else {
+                    Outcome::Sample(s) => {
+                        let (body, tags, t) = *s;
+                        match filter.judge(t) {
+                        Verdict::Duplicate => sum.duplicates += 1,
+                        Verdict::TooSimilar => sum.similar += 1,
+                        Verdict::Surplus => sum.surplus += 1,
+                        Verdict::Outside(kind) => *sum.outside.entry(kind).or_insert(0) += 1,
+                        Verdict::Keep(part) => {
                             let mut line = String::with_capacity(body.len() + 64);
                             line.push('{');
                             if !o.bare {
@@ -193,13 +205,15 @@ impl Engine {
                                 line += &format!(", \"meta\": {{{}}}", t.join(", "));
                             }
                             line.push('}');
-                            sink(&line)?;
+                            sink(&line, part)?;
+                            sum.test += (part == Part::Test) as u64;
                             sum.tags.add(&tags);
                             sum.samples += 1;
                             dry = 0;
                             if sum.samples == o.count {
                                 break 'all;
                             }
+                        }
                         }
                     }
                 }
@@ -209,8 +223,29 @@ impl Engine {
                 }
             }
         }
+        sum.missing = filter.missing();
+        sum.scarcest = filter.scarcest();
+        sum.wordings = filter.wordings.len() as u64;
+        sum.top_wording = filter.wordings.values().copied().max().unwrap_or(0);
         sum.seconds = start.elapsed().as_secs_f64();
         Ok(sum)
+    }
+
+    /// Which pieces of text are common in this program's questions, from its first pulses.
+    fn first_look(&self) -> Common {
+        let mut common = Common::new();
+        let mut hits = vec![];
+        let mut ctx = self.ctx(&mut hits);
+        for p in 0..2000 {
+            ctx.reset(self.seed, p);
+            unsafe {
+                self.code.run(&mut ctx);
+                if ctx.trap == 0 {
+                    count_pieces(&output::question(&ctx).1, &mut common);
+                }
+            }
+        }
+        common
     }
 
     /// How often each link is taken over `pulses` pulses, and how many were accepted.
@@ -232,16 +267,8 @@ impl Engine {
     }
 }
 
-fn fingerprint(body: &str) -> u128 {
-    let mut a = std::collections::hash_map::DefaultHasher::new();
-    body.hash(&mut a);
-    let first = a.finish();
-    first.hash(&mut a);
-    (first as u128) << 64 | a.finish() as u128
-}
-
 enum Outcome {
-    Sample(String, Vec<(String, String)>),
+    Sample(Box<(String, Vec<(String, String)>, Traits)>),
     Rejected(u32),
     Fault(Fault),
 }
@@ -250,7 +277,7 @@ pub struct Options {
     pub count: u64,
     pub threads: usize,
     pub format: Format,
-    pub duplicates: bool,
+    pub rules: Rules,
     /// Leave out `id` and `meta`.
     pub bare: bool,
 }
@@ -270,6 +297,21 @@ pub struct Summary {
     pub pulses: u64,
     pub rejected: u64,
     pub duplicates: u64,
+    /// Dropped as near-copies.
+    pub similar: u64,
+    /// Dropped because their kind already had its share.
+    pub surplus: u64,
+    /// Dropped because the mix does not list their tag's value.
+    pub outside: BTreeMap<String, u64>,
+    /// How many of `samples` went into the test part.
+    pub test: u64,
+    /// Different questions once every number is blanked, and how often the commonest came up.
+    pub wordings: u64,
+    pub top_wording: u64,
+    /// The kind furthest from its share of the mix.
+    pub scarcest: Option<String>,
+    /// Shares that were never filled.
+    pub missing: Vec<String>,
     pub rejected_at: BTreeMap<u32, u64>,
     pub tags: Tally,
     pub stopped: Stopped,

@@ -1,0 +1,70 @@
+# Puzzles that have exactly one answer. Clues are drawn from a hidden answer, then `solve`
+# searches every possibility and the puzzle is thrown away unless only that answer fits.
+net logic_puzzles
+seed 8
+mix kind { digits: 40%, ages: 30%, coins: 30% }
+
+bank names = ["Ava", "Tom", "Raj", "Mia", "Leo", "Zoe", "Sam", "Ida", "Max", "Eva"]
+
+node start { -> digits, ages, coins }
+
+node digits {
+  let who = pick(names)
+  let w = rand(1, 9)
+  let x = rand(0, 9)
+  let y = rand(0, 9)
+  let z = rand(0, 9)
+  require w != x and w != y and w != z and x != y and x != z and y != z
+  let total = w + x + y + z
+  let gap = abs(w - z)
+  let by = rand(6, 19)
+  require (w * 10 + x) % by == 0
+  solve n: a in 1..=9, b in 0..=9, c in 0..=9, d in 0..=9 where a != b, (a * 10 + b) % by == 0,
+    c != a, c != b, (c % 2 == 0) == (y % 2 == 0), (b > c) == (x > y),
+    d != a, d != b, d != c, a + b + c + d == total, abs(a - d) == gap
+  require n == 1
+  user """
+    {who} is thinking of a four-digit number whose digits are all different.
+    - The digits add up to {total}.
+    - The first and last digits differ by {gap}.
+    - The first two digits, read as a number, can be divided by {by}.
+    - The third digit is {if y % 2 == 0 then "even" else "odd"} and {if x > y then "smaller" else "larger"} than the second.
+    What is the number?"""
+  assistant """
+    Only one number fits every clue: {a}{b}{c}{d}.
+    - {a} + {b} + {c} + {d} = {total}
+    - {max(a, d)} - {min(a, d)} = {gap}
+    - {a}{b} = {by} * {(a * 10 + b) // by}
+    - {c} is {if c % 2 == 0 then "even" else "odd"} and {if b > c then "smaller" else "larger"} than {b}"""
+  tag kind = "digits"
+}
+
+node ages {
+  let trio = sample(names, 3)
+  let p = rand(4, 18)
+  let q = rand(4, 18)
+  let r = rand(4, 18)
+  require p != q and q != r and p != r
+  let all = p + q + r
+  let product = p * q
+  solve n: a in 4..=18, b in 4..=18, c in 4..=18 where a * b == product, a + b + c == all, (a > b) == (p > q), c != a, c != b
+  require n == 1
+  user "{trio[0]}, {trio[1]} and {trio[2]} are all between 4 and 18 years old, and no two are the same age. Their ages add up to {all}. {trio[0]}'s age times {trio[1]}'s age is {product}, and {trio[0]} is {if p > q then "older" else "younger"} than {trio[1]}. How old is each of them?"
+  assistant "{trio[0]} is {a}, {trio[1]} is {b} and {trio[2]} is {c}. Check: {a} * {b} = {product} and {a} + {b} + {c} = {all}."
+  tag kind = "ages"
+}
+
+node coins {
+  let who = pick(names)
+  let count = rand(4, 9)
+  let i = rand(1, 6)
+  let j = rand(1, 6)
+  let k = count - i - j
+  require k >= 1
+  let cents = i * 5 + j * 10 + k * 25
+  solve n: a in 1..=count, b in 1..=count, c in 1..=count where a + b + c == count, a * 5 + b * 10 + c * 25 == cents
+  require n == 1
+  user "{who} has {count} coins worth {cents} cents in total. They are nickels, dimes and quarters, with at least one of each. How many of each does {who} have?"
+  assistant "{a} {plural(a, "nickel")}, {b} {plural(b, "dime")} and {c} {plural(c, "quarter")}: {a * 5} + {b * 10} + {c * 25} = {cents} cents."
+  tag kind = "coins"
+}

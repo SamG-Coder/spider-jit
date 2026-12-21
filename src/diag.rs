@@ -1,6 +1,6 @@
 //! Problems reported to whoever (usually an AI) wrote the program.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Pos {
     pub line: u32,
     pub col: u32,

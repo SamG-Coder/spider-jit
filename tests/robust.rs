@@ -1,5 +1,6 @@
 //! Broken programs must be refused or fail politely. A crash here would take the whole process down.
 
+use spider::clean::Rules;
 use spider::output::Format;
 use spider::run::{on_big_stack, Engine, Options, Trouble};
 
@@ -10,7 +11,7 @@ fn sources() -> Vec<String> {
         .collect();
     v.sort();
     let guide = std::fs::read_to_string("GUIDE.md").unwrap().replace("\r\n", "\n");
-    v.extend(guide.split("```spider\n").skip(1).map(|b| b.split("```").next().unwrap().to_string()));
+    v.extend(guide.split("```spider\n").skip(1).map(|b| b.split("\n```\n").next().unwrap().to_string()));
     v
 }
 
@@ -34,6 +35,7 @@ const SPARE: &[&str] = &[
     "0", "-1", "9223372036854775807", "1e308", "~", "~(", ")", "{", "}", "[", "]", "[int]", "->", "end", "start", ":", "%",
     "\"", "//", "**", "while", "true", "not", "if", "then", "else", "let", "x", "pick", "len", "rand", "repeat", "when",
     "require", "for", "in", "..", "..=", "learn", "layer", "neuron", "\u{1F577}", "é", "0.0", "log", "sqrt",
+    "mirror", "python", "javascript", "solve", "where", "mix", "use", "print", "name", "code", "slip", "steps", "append", "+=", "1.5",
 ];
 
 fn survive(seed: u64, count: usize) -> (usize, usize) {
@@ -82,8 +84,8 @@ fn survive(seed: u64, count: usize) -> (usize, usize) {
                 };
                 // Only programs that accept something: `generate` would search a long time otherwise.
                 if e.traffic(4).is_ok_and(|(_, ok)| ok > 0) {
-                    let o = Options { count: 1, threads: 1, format, duplicates: true, bare: false };
-                    let s = e.generate(&o, &mut |_| Ok(())).unwrap();
+                    let o = Options { count: 1, threads: 1, format, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: false };
+                    let s = e.generate(&o, &mut |_, _| Ok(())).unwrap();
                     ran += s.samples as usize;
                 }
             }
@@ -94,13 +96,15 @@ fn survive(seed: u64, count: usize) -> (usize, usize) {
 
 #[test]
 fn damaged_programs_never_crash() {
+    // More with SPIDER_DAMAGE=20000, say.
+    let each = std::env::var("SPIDER_DAMAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(2000);
     let results: Vec<(usize, usize)> = std::thread::scope(|s| {
-        let ts: Vec<_> = (0..6).map(|t| s.spawn(move || on_big_stack(|| survive(t * 7919 + 1, 2000)))).collect();
+        let ts: Vec<_> = (0..6).map(|t| s.spawn(move || on_big_stack(|| survive(t * 7919 + each as u64, each)))).collect();
         ts.into_iter().map(|t| t.join().unwrap()).collect()
     });
     let compiled: usize = results.iter().map(|r| r.0).sum();
     let ran: usize = results.iter().map(|r| r.1).sum();
-    println!("{} of 12000 damaged programs still compiled, {} made a sample", compiled, ran);
+    println!("{} of {} damaged programs still compiled, {} made a sample", compiled, 6 * each, ran);
     assert!(compiled > 1000 && ran > 500, "{} compiled, {} ran", compiled, ran);
 }
 
@@ -122,8 +126,8 @@ fn deep_and_wide_programs() {
         let m = spider::compile_source(&src).unwrap_or_else(|d| panic!("{}", d[0].msg));
         let e = Engine::new(m, 1).unwrap_or_else(|_| panic!("did not build"));
         let mut got = String::new();
-        let o = Options { count: 1, threads: 1, format: Format::Chat, duplicates: true, bare: true };
-        e.generate(&o, &mut |l| {
+        let o = Options { count: 1, threads: 1, format: Format::Chat, rules: Rules { duplicates: true, similar: Some(0.7), ..Rules::default() }, bare: true };
+        e.generate(&o, &mut |l, _| {
             got = l.to_string();
             Ok(())
         })

@@ -1,5 +1,6 @@
 //! Command line.
 
+use spider::clean::{Part, Rules};
 use spider::diag::{Diag, Pos};
 use spider::output::{json_str, Format};
 use spider::run::{on_big_stack, Engine, Fault, Options, Stopped, Summary, Tally, Trouble, MAX_KINDS};
@@ -24,6 +25,9 @@ options for run:
                        program writes `rejected` answers)
   --bare               leave out each record's id and meta
   --allow-duplicates   keep samples that are exact repeats
+  --similar 80%        also drop a sample whose question overlaps an earlier one this much
+  --test 10%           put this share in OUT.test.jsonl; no question is ever in both files
+  --test-by TAG        instead keep each value of this tag wholly in one file
   --threads N          default: all cores; does not change the output
   --json               print the summary as JSON
 
@@ -36,7 +40,7 @@ struct Args {
     seed: Option<u64>,
     format: Option<Format>,
     bare: bool,
-    duplicates: bool,
+    rules: Rules,
     threads: usize,
     json: bool,
     code: Option<String>,
@@ -51,7 +55,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         seed: None,
         format: None,
         bare: false,
-        duplicates: false,
+        rules: Rules::default(),
         threads: cores,
         json: false,
         code: None,
@@ -60,6 +64,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{} needs a value", arg));
         let number = |s: String| s.parse::<u64>().map_err(|_| format!("{} needs a whole number, not `{}`", arg, s));
+        let share = |s: String| {
+            let n = s.strip_suffix('%').map(|p| p.parse::<f64>().map(|x| x / 100.0)).unwrap_or_else(|| s.parse::<f64>());
+            n.ok().filter(|x| *x > 0.0 && *x < 1.0).ok_or(format!("{} needs a share such as 10%, not `{}`", arg, s))
+        };
         match arg.as_str() {
             "-n" | "--count" => a.count = number(value()?)?,
             "-o" | "--out" => a.out = Some(value()?),
@@ -75,7 +83,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             "--code" => a.code = Some(value()?),
             "--bare" => a.bare = true,
-            "--allow-duplicates" => a.duplicates = true,
+            "--allow-duplicates" => a.rules.duplicates = true,
+            "--similar" => a.rules.similar = Some(share(value()?)?),
+            "--test" => a.rules.test = share(value()?)?,
+            "--test-by" => a.rules.test_by = Some(value()?),
             "--json" => a.json = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{}`", s)),
             s if a.file.is_empty() => a.file = s.into(),
@@ -84,6 +95,12 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     if a.file.is_empty() {
         return Err("which program? give a .spdr file".into());
+    }
+    if a.rules.test > 0.0 && a.out.is_none() {
+        return Err("--test makes two files, so it needs -o".into());
+    }
+    if a.rules.test_by.is_some() && a.rules.test == 0.0 {
+        return Err("--test-by goes with --test, for example --test 10%".into());
     }
     Ok(a)
 }
@@ -268,7 +285,7 @@ fn run(a: &Args, src: &str, e: &Engine) -> u8 {
         count: a.count,
         threads: a.threads,
         format: a.format.unwrap_or(default),
-        duplicates: a.duplicates,
+        rules: a.rules.clone(),
         bare: a.bare,
     };
     if a.json && a.out.is_none() {
@@ -286,11 +303,26 @@ fn run(a: &Args, src: &str, e: &Engine) -> u8 {
         },
     };
     let mut w = BufWriter::with_capacity(1 << 20, sink);
-    let made = e.generate(&o, &mut |line| {
-        w.write_all(line.as_bytes())?;
-        w.write_all(b"\n")
+    let mut test = match a.out.as_ref().filter(|_| a.rules.test > 0.0).map(|p| test_path(p)) {
+        None => None,
+        Some(path) => match create(&path) {
+            Ok(f) => Some(BufWriter::with_capacity(1 << 20, f)),
+            Err(err) => {
+                eprintln!("spider: cannot write {}: {}", path, err);
+                return 2;
+            }
+        },
+    };
+    let made = e.generate(&o, &mut |line, part| match (&mut test, part) {
+        (Some(t), Part::Test) => writeln!(t, "{}", line),
+        _ => writeln!(w, "{}", line),
     });
-    let s = match made.and_then(|s| w.flush().map(|_| s)) {
+    let done = made.and_then(|s| {
+        w.flush()?;
+        test.as_mut().map_or(Ok(()), |t| t.flush())?;
+        Ok(s)
+    });
+    let s = match done {
         Ok(s) => s,
         // The reader went away, as with `| head`.
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => return 0,
@@ -316,6 +348,13 @@ fn run(a: &Args, src: &str, e: &Engine) -> u8 {
     }
 }
 
+/// data.jsonl -> data.test.jsonl
+fn test_path(path: &str) -> String {
+    let p = std::path::Path::new(path);
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    p.with_extension("").to_string_lossy().into_owned() + ".test" + &ext
+}
+
 /// Opens a file for writing, making its folder if need be.
 fn create(path: &str) -> std::io::Result<std::fs::File> {
     if let Some(dir) = std::path::Path::new(path).parent() {
@@ -325,13 +364,29 @@ fn create(path: &str) -> std::io::Result<std::fs::File> {
 }
 
 fn dry_reason(s: &Summary) -> String {
+    let start = "nothing new in the last 200000 pulses; ";
+    let short = if s.missing.is_empty() { String::new() } else { format!(" (so far: {})", s.missing.join(", ")) };
     let worst = s.rejected_at.iter().max_by_key(|x| x.1);
-    match worst {
-        Some((line, n)) if s.duplicates < s.rejected => {
-            format!("nothing new in the last 200000 pulses; the `require` on line {} rejects {} of them", line, percent(*n, s.pulses))
+    let odd = s.outside.iter().max_by_key(|x| x.1);
+    let (outside, rejected) = (s.outside.values().sum::<u64>(), worst.map_or(0, |w| *w.1));
+    let most = outside.max(rejected).max(s.duplicates).max(s.similar).max(s.surplus);
+    let why = if most == s.surplus && most > 0 {
+        match &s.scarcest {
+            Some(k) => format!("no more different `{}` samples turn up, and the mix needs them", k),
+            None => "one part is full and nothing new turns up for the other".into(),
         }
-        _ => "nothing new in the last 200000 pulses; the program seems to have no more different samples to give".into(),
-    }
+    } else if most == outside && most > 0 {
+        let kind = odd.unwrap().0;
+        let kind = if kind.is_empty() { "samples without its tag".into() } else { format!("`{}`, which it does not list", kind.trim_matches('"')) };
+        format!("the mix turned away {}", kind)
+    } else if most == rejected && most > 0 {
+        format!("line {} rejects {} of them", worst.unwrap().0, percent(rejected, s.pulses))
+    } else if most == s.similar && most > 0 {
+        "whatever it makes is too similar to an earlier sample, so add variety or raise --similar".into()
+    } else {
+        "the program seems to have no more different samples to give".into()
+    };
+    format!("{}{}{}", start, why, short)
 }
 
 fn summary_text(a: &Args, e: &Engine, s: &Summary) {
@@ -345,16 +400,24 @@ fn summary_text(a: &Args, e: &Engine, s: &Summary) {
         }
     }
     eprintln!(
-        "  made      {} samples in {} ({:.0}/s), {} rejected, {} duplicates{}",
+        "  made      {} samples in {} ({:.0}/s), {} rejected, {} duplicates{}{}{}",
         s.samples,
         time(s.seconds),
         s.samples as f64 / s.seconds.max(1e-9),
         s.rejected,
         s.duplicates,
+        if s.similar > 0 { format!(", {} near-copies", s.similar) } else { String::new() },
+        if s.surplus > 0 { format!(", {} over their share", s.surplus) } else { String::new() },
         a.out.as_ref().map(|p| format!(" -> {}", p)).unwrap_or_default()
     );
     for (line, n) in &s.rejected_at {
         eprintln!("            line {} rejected {} of pulses", line, percent(*n, s.pulses));
+    }
+    if let (Some(path), true) = (&a.out, a.rules.test > 0.0) {
+        eprintln!("  test      {} of them -> {}", s.test, test_path(path));
+    }
+    if s.samples >= 100 {
+        eprintln!("  wording   {} different questions once numbers are blanked; the commonest is {}", s.wordings, percent(s.top_wording, s.samples));
     }
     for (name, line) in tally_lines(&s.tags) {
         eprintln!("  tag       {}: {}", name, line);
@@ -399,7 +462,7 @@ fn summary_json(e: &Engine, s: &Summary) -> String {
         Stopped::Fault(f) => format!("[{}]", fault_diag(f).json()),
     };
     format!(
-        "{{\"ok\": {}, \"problems\": {}, \"samples\": {}, \"pulses\": {}, \"rejected\": {}, \"rejected_by_line\": {{{}}}, \"duplicates\": {}, \"seconds\": {:.4}, \"learned\": {}, \"tags\": {}}}",
+        "{{\"ok\": {}, \"problems\": {}, \"samples\": {}, \"pulses\": {}, \"rejected\": {}, \"rejected_by_line\": {{{}}}, \"duplicates\": {}, \"near_copies\": {}, \"over_share\": {}, \"outside_mix\": {}, \"test\": {}, \"wordings\": {}, \"commonest_wording\": {:.4}, \"missing\": [{}], \"seconds\": {:.4}, \"learned\": {}, \"tags\": {}}}",
         matches!(s.stopped, Stopped::Done),
         problem,
         s.samples,
@@ -407,6 +470,13 @@ fn summary_json(e: &Engine, s: &Summary) -> String {
         s.rejected,
         rejected.join(", "),
         s.duplicates,
+        s.similar,
+        s.surplus,
+        s.outside.values().sum::<u64>(),
+        s.test,
+        s.wordings,
+        s.top_wording as f64 / s.samples.max(1) as f64,
+        s.missing.iter().map(|m| json_str(m)).collect::<Vec<_>>().join(", "),
         s.seconds,
         learned,
         tally_json(&s.tags)

@@ -21,6 +21,9 @@ const FUEL: Mem = Mem(R::Rbx, offset_of!(Ctx, fuel) as i32);
 const STACK_LIMIT: Mem = Mem(R::Rbx, offset_of!(Ctx, stack_limit) as i32);
 const REWARD: Mem = Mem(R::Rbx, offset_of!(Ctx, reward) as i32);
 const HITS: Mem = Mem(R::Rbx, offset_of!(Ctx, hits) as i32);
+const MARK: Mem = Mem(R::Rbx, offset_of!(Ctx, mark) as i32);
+const GHOST: Mem = Mem(R::Rbx, offset_of!(Ctx, ghost) as i32);
+const DEPTH: Mem = Mem(R::Rbx, offset_of!(Ctx, depth) as i32);
 const D0: Mem = Mem(R::Rbx, offset_of!(Ctx, d0) as i32);
 const D1: Mem = Mem(R::Rbx, offset_of!(Ctx, d1) as i32);
 
@@ -44,7 +47,10 @@ impl Code {
     /// pointing at arrays sized for the module this code came from, and `stack_limit` set for this thread.
     pub unsafe fn run(&self, ctx: &mut Ctx) {
         let f: Pulse = std::mem::transmute(self.mem.at(self.entry));
-        f(ctx)
+        f(ctx);
+        if ctx.ghost != 0 && ctx.trap != 0 {
+            ctx.trap = trap::REJECT;
+        }
     }
 }
 
@@ -225,8 +231,18 @@ impl Jit<'_> {
             self.a.store(self.slot(p), R::Rax);
         }
         self.burn_fuel(f.line);
+        if f.shallow {
+            let l = self.trap(trap::DEEP, f.line);
+            self.a.alu_mem_imm(Alu::Add, DEPTH, 1);
+            self.a.load(R::Rax, DEPTH);
+            self.a.alu_imm(Alu::Cmp, R::Rax, rt::SHALLOW as i32);
+            self.a.jcc(Cc::G, l);
+        }
         self.block(&f.body);
         self.a.bind(self.exit);
+        if f.shallow {
+            self.a.alu_mem_imm(Alu::Sub, DEPTH, 1);
+        }
         self.a.mov(R::Rsp, R::Rbp);
         self.a.pop(R::Rbp);
         self.a.ret();
@@ -250,6 +266,7 @@ impl Jit<'_> {
         self.a.mov(R::Rbx, R::Rcx);
         self.a.load(R::Rsi, Mem(R::Rbx, offset_of!(Ctx, weights) as i32));
         self.a.load(R::Rdi, Mem(R::Rbx, offset_of!(Ctx, grads) as i32));
+        self.block(&self.m.init);
         self.a.jmp(self.node_labels[self.m.entry]);
         for (i, n) in self.m.nodes.iter().enumerate() {
             self.a.bind(self.node_labels[i]);
@@ -417,6 +434,28 @@ impl Jit<'_> {
             TStmt::Return(e) => {
                 self.top_expr(e);
                 self.a.jmp(self.exit);
+            }
+            TStmt::Block(b) => self.block(b),
+            TStmt::Mark => {
+                self.a.load(R::Rax, FUEL);
+                self.a.store(MARK, R::Rax);
+            }
+            TStmt::Ghost(b, _) => {
+                // A slip can turn a loop endless, so it may only do a few times the real work.
+                let fuel = self.grab(1);
+                self.a.load(R::Rax, FUEL);
+                self.a.store(self.slot(fuel), R::Rax);
+                self.a.load(R::Rcx, MARK);
+                self.a.alu(Alu::Sub, R::Rcx, R::Rax);
+                self.a.alu(Alu::Add, R::Rcx, R::Rcx);
+                self.a.alu(Alu::Add, R::Rcx, R::Rcx);
+                self.a.alu_imm(Alu::Add, R::Rcx, 1000);
+                self.a.store(FUEL, R::Rcx);
+                self.a.store_imm(GHOST, 1);
+                self.block(b);
+                self.a.store_imm(GHOST, 0);
+                self.a.load(R::Rax, self.slot(fuel));
+                self.a.store(FUEL, R::Rax);
             }
             TStmt::Break => {
                 let l = self.loops.last().unwrap().out;

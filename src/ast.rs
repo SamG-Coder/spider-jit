@@ -104,8 +104,45 @@ pub enum StmtKind {
     /// `-> a : x, b : y`: leave for one of these nodes.
     Fire(Vec<Link>),
     Return(Expr),
+    /// `mirror python (code: c, out: o, ...) { ... }`: runs the block and writes its own source.
+    Mirror(Mirror),
+    /// `print(a, b)`, inside a mirror.
+    Print(Vec<Expr>),
+    /// `use f`, inside a mirror: writes out the definition of a function.
+    Use(String),
+    /// `name x = text`: what a mirrored variable is called in the source.
+    Rename(String, Expr),
+    /// `solve n: a in 1..=9, b in xs where c1, c2`
+    Solve { count: String, vars: Vec<(String, Domain)>, rules: Vec<Expr> },
     Break,
     Continue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Python,
+    JavaScript,
+}
+
+/// The four variables name existing text variables that the block adds to.
+#[derive(Clone, Debug)]
+pub struct Mirror {
+    pub lang: Lang,
+    /// Source code.
+    pub code: Option<String>,
+    /// What the code prints.
+    pub out: Option<String>,
+    /// What it would print with one small bug in it.
+    pub slip: Option<String>,
+    /// Every assignment as it happens, with its line number.
+    pub steps: Option<String>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Domain {
+    Range(Expr, Expr, bool),
+    List(Expr),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,11 +215,21 @@ pub struct Learn {
     pub reject: f64,
 }
 
+/// `mix kind { easy: 50%, hard: 50% }`: exact shares of the finished data, by tag value.
+#[derive(Clone, Debug)]
+pub struct Mix {
+    pub tag: String,
+    /// The value as JSON, and its share before scaling.
+    pub parts: Vec<(String, f64)>,
+    pub pos: Pos,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     pub name: String,
     pub seed: Option<u64>,
     pub learn: Option<Learn>,
+    pub mix: Option<Mix>,
     pub consts: Vec<(String, Expr)>,
     pub banks: Vec<BankDecl>,
     pub neurons: Vec<NeuronDecl>,

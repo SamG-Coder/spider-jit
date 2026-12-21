@@ -7,12 +7,14 @@ compile_error!("Spider compiles programs to x86-64 machine code and has no fallb
 
 pub mod ast;
 pub mod check;
+pub mod clean;
 pub mod diag;
 pub mod fold;
 pub mod ir;
 pub mod jit;
 pub mod learn;
 pub mod lexer;
+pub mod mirror;
 pub mod output;
 pub mod parser;
 pub mod run;

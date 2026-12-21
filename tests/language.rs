@@ -1,5 +1,6 @@
 //! What programs mean, what the checker catches, and how failures are reported.
 
+use spider::clean::Rules;
 use spider::output::Format;
 use spider::run::{on_big_stack, Engine, Options, Stopped, Summary, Trouble};
 
@@ -18,9 +19,9 @@ fn try_run(src: &str, count: u64, threads: usize) -> Result<Ran, String> {
             Trouble::Fault(f) => format!("practice fault line {}: {}", f.line, f.why),
         })?;
         let mut records = vec![];
-        let o = Options { count, threads, format, duplicates: true, bare: true };
+        let o = Options { count, threads, format, rules: Rules { duplicates: true, ..Rules::default() }, bare: true };
         let summary = e
-            .generate(&o, &mut |l| {
+            .generate(&o, &mut |l, _| {
                 records.push(l.to_string());
                 Ok(())
             })
@@ -343,8 +344,8 @@ fn examples_run() {
 #[test]
 fn every_program_in_the_guide_runs() {
     let guide = std::fs::read_to_string("GUIDE.md").unwrap().replace("\r\n", "\n");
-    let programs: Vec<&str> = guide.split("```spider\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
-    assert!(programs.len() >= 4);
+    let programs: Vec<&str> = guide.split("```spider\n").skip(1).map(|b| b.split("\n```\n").next().unwrap()).collect();
+    assert!(programs.len() >= 6);
     for p in programs {
         let r = try_run(p, 50, 2).unwrap_or_else(|e| panic!("{}\n{}", p, e));
         assert_eq!(r.records.len(), 50, "{}\n{:?}", p, r.summary.stopped);

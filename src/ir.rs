@@ -223,6 +223,11 @@ pub enum TStmt {
     Call(usize, Vec<TExpr>),
     Fire(Vec<TLink>, u32),
     Return(TExpr),
+    Block(Vec<TStmt>),
+    /// Remembers how much work has been done so far, for the `Ghost` that follows.
+    Mark,
+    /// A second run that is allowed to go wrong: any failure in it rejects the pulse.
+    Ghost(Vec<TStmt>, u32),
     Break,
     Continue,
 }
@@ -247,6 +252,8 @@ pub struct Func {
     pub params: usize,
     pub slots: usize,
     pub ret: Ty,
+    /// Stands for a Python or JavaScript function, which could not call itself this deeply.
+    pub shallow: bool,
     pub body: Vec<TStmt>,
     pub line: u32,
 }
@@ -297,8 +304,11 @@ pub struct Module {
     pub name: String,
     pub seed: Option<u64>,
     pub learn: Option<Learn>,
+    pub mix: Option<crate::ast::Mix>,
     pub pool: Pool,
     pub slots: usize,
+    /// Runs before the first node.
+    pub init: Vec<TStmt>,
     pub nodes: Vec<Node>,
     pub entry: usize,
     /// In dependency order: a neuron only reads neurons before it.

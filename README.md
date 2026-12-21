@@ -30,13 +30,26 @@ cargo build --release
 To have an AI write programs, give it the output of `spider guide` ([GUIDE.md](GUIDE.md)) and let it
 run `spider check --json` and `spider run --json`.
 
+## What it can do
+
+- **Code questions that are always right.** A `mirror` block runs and writes itself down as Python or
+  JavaScript, with its true output, every step, and a believable wrong answer from one small slip.
+- **Puzzles with exactly one answer.** `solve` searches every possibility, so ambiguous puzzles never
+  get out.
+- **Exact mixes.** `mix kind { easy: 50%, hard: 50% }` is met to the sample.
+- **Clean test sets.** `--test 10%` never puts one question in both files, and `--similar 80%` drops
+  near-copies.
+- **A net that learns** which paths lead to good samples, compiled into the program.
+
 ## Examples
 
 | | |
 |---|---|
 | [shop_math.spdr](examples/shop_math.spdr) | word problems with worked answers; a neural layer learns which stories can work |
 | [tool_calls.spdr](examples/tool_calls.spdr) | multi-turn tool use with failures and retries |
-| [code_trace.spdr](examples/code_trace.spdr) | "what does this print?" with a right and a believable wrong answer |
+| [predict_output.spdr](examples/predict_output.spdr) | "what does this print?" in Python and JavaScript, using mirrors |
+| [logic_puzzles.spdr](examples/logic_puzzles.spdr) | digit, age and coin puzzles with one answer each, using `solve` |
+| [code_trace.spdr](examples/code_trace.spdr) | the same kind of question with the code written out by hand |
 
 ## How a run works
 
@@ -57,9 +70,11 @@ run `spider check --json` and `spider run --json`.
 |---|---|
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | text to syntax tree |
 | `src/check.rs`, `src/ir.rs`, `src/fold.rs` | types, path checks, constant folding |
+| `src/mirror.rs` | Spider code to Python and JavaScript source |
 | `src/x64.rs`, `src/jit.rs` | machine code encoder and compiler, including gradients |
 | `src/runtime.rs` | text, lists and randomness that generated code calls |
 | `src/learn.rs`, `src/run.rs`, `src/output.rs` | practice, parallel generation, JSON |
+| `src/clean.rs` | mixes, near-copies, test parts |
 
 ```powershell
 cargo test --release
@@ -67,11 +82,12 @@ cargo test --release
 
 The tests compare generated code with separately computed answers for thousands of random
 expressions, compare generated gradients with measured ones, and feed thousands of damaged
-programs through the whole pipeline.
+programs through the whole pipeline. If Python and Node are installed, mirrored code is run for real
+and must print what Spider said it would.
 
 ## Limits
 
-- x86-64 only. Built and tested on Windows; the Linux and macOS memory code is written but untested.
+- x86-64 only. Tested on Windows and Linux; the macOS memory code is written but untested.
 - One pulse may use 64 MB and 20 million steps. Lists cannot hold lists.
 
 ## Licence

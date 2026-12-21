@@ -20,6 +20,7 @@ pub mod trap {
     pub const NO_LINK: u64 = 8;
     /// Anything else; the text is in `ctx.why`.
     pub const OTHER: u64 = 9;
+    pub const DEEP: u64 = 10;
 }
 
 /// The first fields are read and written by generated code at fixed offsets.
@@ -36,6 +37,15 @@ pub struct Ctx {
     pub grads: *mut f64,
     pub d0: u64,
     pub d1: u64,
+    /// Set while a mirror's faulty copy runs.
+    pub ghost: u64,
+    /// The slip happens after this many times past its spot; -1 once it has.
+    pub slip_skip: i64,
+    pub slip_by: i64,
+    /// Fuel left when the last mirror began.
+    pub mark: u64,
+    /// How many mirrored functions are active.
+    pub depth: u64,
 
     pub rng: u64,
     pub why: String,
@@ -61,6 +71,8 @@ pub struct Frequencies {
     pub pulse_keys: Vec<String>,
 }
 
+/// Python stops at about 1000 nested calls.
+pub const SHALLOW: u64 = 900;
 pub const FUEL_PER_PULSE: i64 = 20_000_000;
 const ARENA_LIMIT: usize = 8 << 20; // words, 64 MB
 const CHUNK: usize = 8 << 10;
@@ -136,6 +148,11 @@ impl Ctx {
             grads: std::ptr::null_mut(),
             d0: 0,
             d1: 0,
+            ghost: 0,
+            slip_skip: -1,
+            slip_by: 0,
+            mark: 0,
+            depth: 0,
             rng: 0,
             why: String::new(),
             arena: Arena::new(),
@@ -154,6 +171,8 @@ impl Ctx {
         self.fuel = FUEL_PER_PULSE;
         self.reward = 0.0;
         self.logp = 0.0;
+        self.ghost = 0;
+        self.depth = 0;
         self.rng = mix(mix(seed.wrapping_add(0x9E3779B97F4A7C15)) ^ pulse.wrapping_mul(0xD1342543DE82EF95));
         self.arena.reset();
         self.msgs.clear();
@@ -216,6 +235,7 @@ impl Ctx {
         match self.trap {
             trap::REJECT => "rejected by `require`".into(),
             trap::FUEL => "this pulse ran too long (over 20 million steps); is there a loop that never ends?".into(),
+            trap::DEEP => "a mirrored function calls itself over 900 deep, which Python would refuse".into(),
             trap::STACK => "functions call themselves too deeply".into(),
             trap::OVERFLOW => "integer overflow: the result does not fit in 64 bits".into(),
             trap::DIV_ZERO => "division by zero".into(),
@@ -299,6 +319,141 @@ unsafe fn shown(c: *mut Ctx, v: u64, code: u64, quote: bool) -> u64 {
         Ok(()) => (*c).text(&s),
         Err(e) => (*c).other(e),
     }
+}
+
+// ---- numbers and values as Python and JavaScript write them ----
+
+pub const PYTHON: u64 = 0;
+pub const JAVASCRIPT: u64 = 1;
+/// Ride along as an unused last argument, so that slips can tell which helper calls are sums.
+pub const IS_TIMES: i64 = 0x51_1b_00_01;
+pub const IS_DIVIDE: i64 = 0x51_1b_00_02;
+/// Flags next to the language.
+pub const BRACKET_NEGATIVE: u64 = 2;
+pub const LITERAL: u64 = 4;
+pub const PRINT: u64 = 8;
+/// The largest whole number a JavaScript number holds exactly.
+const JS_MAX: u64 = 1 << 53;
+
+/// Digits and exponent of the shortest text that reads back as `x`.
+fn scientific(x: f64) -> (String, i32) {
+    let short = format!("{:e}", x);
+    let digits = short.bytes().take_while(|b| *b != b'e').filter(u8::is_ascii_digit).count();
+    // Halfway between two equally short spellings, Python and JavaScript take the even digit.
+    let even = format!("{:.*e}", digits - 1, x);
+    let s = if even.parse() == Ok(x) { even } else { short };
+    let (m, e) = s.split_once('e').unwrap();
+    (m.to_string(), e.parse().unwrap())
+}
+
+/// Digits laid out in full, without an exponent.
+fn spelled_out(m: &str, e: i32) -> String {
+    let (sign, m) = m.strip_prefix('-').map_or(("", m), |m| ("-", m));
+    let digits = m.replace('.', "");
+    if e < 0 {
+        return format!("{}0.{}{}", sign, "0".repeat(-e as usize - 1), digits);
+    }
+    let whole = e as usize + 1;
+    if digits.len() <= whole {
+        return format!("{}{}{}", sign, digits, "0".repeat(whole - digits.len()));
+    }
+    format!("{}{}.{}", sign, &digits[..whole], &digits[whole..])
+}
+
+pub fn python_real(x: f64) -> String {
+    let (m, e) = scientific(x);
+    if x != 0.0 && !(-4..16).contains(&e) {
+        return format!("{}e{}{:02}", m, if e < 0 { '-' } else { '+' }, e.abs());
+    }
+    let s = spelled_out(&m, e);
+    if s.contains('.') { s } else { s + ".0" }
+}
+
+pub fn js_real(x: f64) -> String {
+    let (m, e) = scientific(x);
+    if x == 0.0 {
+        "0".into()
+    } else if !(-7 < e && e < 21) {
+        format!("{}e{}{}", m, if e < 0 { '-' } else { '+' }, e.abs())
+    } else {
+        spelled_out(&m, e)
+    }
+}
+
+fn python_text(s: &str, out: &mut String) -> Result<(), String> {
+    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    out.push(q);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == q => {
+                out.push('\\');
+                out.push(c)
+            }
+            c if (' '..='~').contains(&c) || c.is_alphanumeric() => out.push(c),
+            c => return Err(format!("not sure how Python would show {:?} in a list", c)),
+        }
+    }
+    out.push(q);
+    Ok(())
+}
+
+unsafe fn show_as(v: u64, code: u64, flags: u64, inside: bool, out: &mut String) -> Result<(), String> {
+    let js = flags & 1 == JAVASCRIPT;
+    let literal = flags & LITERAL != 0;
+    if out.len() > ARENA_LIMIT * 8 {
+        return Err("this text is larger than 64 MB".into());
+    }
+    if code >= LIST {
+        out.push('[');
+        for (i, x) in lst(v).iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            show_as(*x, code - LIST, flags & !BRACKET_NEGATIVE, true, out)?;
+        }
+        out.push(']');
+        return Ok(());
+    }
+    let number = |s: String, out: &mut String| {
+        let wrap = flags & BRACKET_NEGATIVE != 0 && s.starts_with('-');
+        out.push_str(&if wrap { format!("({})", s) } else { s });
+    };
+    match code {
+        0 if js && (v as i64).unsigned_abs() > JS_MAX => return Err("this whole number is too large for JavaScript to hold exactly".into()),
+        0 => number((v as i64).to_string(), out),
+        1 if !r(v).is_finite() => return Err("a number here is infinite or undefined, so it cannot be written".into()),
+        1 if js && r(v) == 0.0 && r(v).is_sign_negative() && (literal || flags & PRINT != 0) => number("-0".into(), out),
+        1 => number(if js { js_real(r(v)) } else { python_real(r(v)) }, out),
+        2 if js => out.push_str(if v != 0 { "true" } else { "false" }),
+        2 => out.push_str(if v != 0 { "True" } else { "False" }),
+        _ => {
+            if js && txt(v).chars().any(|c| c as u32 > 0xFFFF) {
+                return Err("JavaScript counts characters like this one as two, so it cannot be mirrored".into());
+            }
+            if literal {
+                crate::output::push_json_str(out, txt(v))
+            } else if inside {
+                python_text(txt(v), out)?
+            } else {
+                out.push_str(txt(v))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A value as source code, for constants.
+///
+/// # Safety
+/// As for `show`.
+pub unsafe fn literal(v: u64, code: u64, flags: u64) -> Result<String, String> {
+    let mut s = String::new();
+    show_as(v, code, flags | LITERAL, false, &mut s)?;
+    Ok(s)
 }
 
 macro_rules! helpers {
@@ -675,10 +830,12 @@ helpers! {
         let s = if code == 1 {
             if !r(v).is_finite() { return c.other("a number here is infinite or undefined, so it cannot be written") }
             if dec > 0 { format!("{:.*}", dec as usize - 1, r(v)) } else { fmt_real(r(v)) }
-        } else if dec > 0 { format!("{}.{}", v as i64, "0".repeat(dec as usize - 1)).trim_end_matches('.').to_string() }
+        } else if dec > 0 && spec >> 17 & 1 == 1 { format!("{:.*}", dec as usize - 1, v as i64 as f64) }
+        else if dec > 0 { format!("{}.{}", v as i64, "0".repeat(dec as usize - 1)).trim_end_matches('.').to_string() }
         else { (v as i64).to_string() };
         let zero = s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
-        let (sign, body) = match s.strip_prefix('-') { Some(b) => (if zero { "" } else { "-" }, b), None => ("", s.as_str()) };
+        // Python keeps the sign of a number that rounds to zero.
+        let (sign, body) = match s.strip_prefix('-') { Some(b) => (if zero && spec >> 17 & 1 == 0 { "" } else { "-" }, b), None => ("", s.as_str()) };
         let (whole, frac) = body.split_once('.').map(|(w, f)| (w, format!(".{}", f))).unwrap_or((body, String::new()));
         let whole = if commas { group(whole) } else { whole.to_string() };
         let pad = "0".repeat(width.saturating_sub(sign.len() + whole.len() + frac.len()));
@@ -752,6 +909,101 @@ helpers! {
     plural(c, n, w, _) { if n == 1 { w } else { let s = plural_of(txt(w)); c.text(&s) } }
     plural_or(c, n, one, many) { if n == 1 { one } else { many } }
     an(c, w, _, _) { let s = format!("{} {}", article(txt(w)), txt(w)); c.text(&s) }
+
+    // ---- mirrored code ----
+
+    /// `flags`: language, and how the value is being written.
+    foreign(c, v, code, flags) {
+        let mut s = String::new();
+        match show_as(v, code, flags, false, &mut s) { Ok(()) => c.text(&s), Err(e) => c.other(e) }
+    }
+    line_count(c, t, _, _) { txt(t).bytes().filter(|b| *b == b'\n').count() as u64 }
+    /// Which spot gets the slip in this block: one of `n`, or -1 for none.
+    place_slip(c, placed, n, always) {
+        if placed != 0 || n == 0 || (always == 0 && c.unit() < 0.5) { return -1i64 as u64 }
+        // A sum goes wrong once, usually early on. Being out by one is commoner than by ten.
+        c.slip_skip = [0, 0, 0, 1, 1, 2][c.below(6) as usize];
+        c.slip_by = [1, 1, 1, -1, -1, -1, 10, -10][c.below(8) as usize];
+        c.below(n)
+    }
+    /// How far out this spot is, this time. `how`: 0 by one or ten, 1 by one, 2 one or nothing.
+    slip(c, site, me, how) {
+        if site != me || c.slip_skip < 0 { return 0 }
+        c.slip_skip -= 1;
+        if c.slip_skip >= 0 { return 0 }
+        match how { 0 => c.slip_by as u64, 1 => c.slip_by.signum() as u64, _ => 1 }
+    }
+    same_head(c, now, id, _) {
+        if now != 0 && now != id { return c.other("this code was started by a mirror with another language, or another out, slip or steps") }
+        id
+    }
+    new_name(c, name, used, _) {
+        if used != 0 { return c.other("the mirrored code already uses this variable's old name; give names before the first mirror") }
+        if !crate::mirror::usable_name(txt(name)) {
+            return c.other(format!("\"{}\" cannot be a variable name in Python or JavaScript", txt(name)));
+        }
+        name
+    }
+    distinct_name(c, name, other, _) {
+        if txt(name) == txt(other) { return c.other(format!("two things in the mirrored code would both be called {}", txt(name))) }
+        name
+    }
+    /// An int that has to become a real without losing digits.
+    exact_real(c, v, _, _) {
+        if (v as i64).unsigned_abs() > JS_MAX { return c.other("this whole number is too large to become a real exactly") }
+        (v as i64 as f64).to_bits()
+    }
+    js_first(c, t, _, _) {
+        if txt(t).contains('%') { return c.other("console.log treats % specially in its first text when more follows; print one joined text instead") }
+        t
+    }
+    js_int(c, v, _, _) {
+        if (v as i64).unsigned_abs() > JS_MAX { return c.other("this whole number is too large for JavaScript to hold exactly") }
+        v
+    }
+    // JavaScript has a negative zero that whole numbers here do not. Such pulses are thrown away.
+    js_mul(c, a, b, _) {
+        let (a, b) = (a as i64, b as i64);
+        match a.checked_mul(b) {
+            Some(0) if a < 0 || b < 0 => c.fail(trap::REJECT),
+            Some(v) if v.unsigned_abs() <= JS_MAX => v as u64,
+            _ => c.other("this whole number is too large for JavaScript to hold exactly"),
+        }
+    }
+    js_neg(c, a, _, _) { if a == 0 { c.fail(trap::REJECT) } else { (a as i64).wrapping_neg() as u64 } }
+    js_floor_div(c, a, b, _) {
+        if a == 0 && (b as i64) < 0 { return c.fail(trap::REJECT) }
+        let q = floor_div(c, a, b, 0);
+        // Math.floor(a / b) goes through a rounded real.
+        if c.trap == 0 && (a as i64 as f64 / b as i64 as f64).floor() as i64 as u64 != q {
+            return c.other("these whole numbers are too large for JavaScript to divide exactly");
+        }
+        q
+    }
+    js_rem(c, a, b, _) {
+        let (a, b) = (a as i64, b as i64);
+        if b == 0 { return c.fail(trap::DIV_ZERO) }
+        let m = a.wrapping_rem(b);
+        if m == 0 && a < 0 { c.fail(trap::REJECT) } else { m as u64 }
+    }
+    /// `how`: 0 trunc, 1 floor, 2 ceil, 3 round.
+    js_to_int(c, x, how, _) {
+        let x = r(x);
+        let y = match how { 0 => x.trunc(), 1 => x.floor(), 2 => x.ceil(), _ => if x - x.floor() >= 0.5 { x.floor() + 1.0 } else { x.floor() } };
+        if y == 0.0 && x.is_sign_negative() { return c.fail(trap::REJECT) }
+        if y.abs() > JS_MAX as f64 { return c.other("this number is too large to be a whole number in JavaScript") }
+        to_int(c, y)
+    }
+    py_round(c, x, _, _) { to_int(c, r(x).round_ties_even()) }
+    py_round_to(c, x, d, _) {
+        match d as i64 {
+            0..=15 if r(x).is_finite() => format!("{:.*}", d as usize, r(x)).parse::<f64>().unwrap().to_bits(),
+            _ => c.other("mirrored round(x, digits) takes 0 to 15 digits"),
+        }
+    }
+    plain_int(c, t, _, _) {
+        match txt(t).trim().parse::<i64>() { Ok(n) => n as u64, Err(_) => c.other(format!("int(\"{}\"): this text is not a whole number", txt(t))) }
+    }
 
     // ---- lists ----
 

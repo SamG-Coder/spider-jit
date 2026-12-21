@@ -113,7 +113,8 @@ fn stmt_exprs(s: &mut TStmt, go: &mut dyn FnMut(&mut TExpr)) {
                 go(&mut l.act);
             }
         }
-        TStmt::Break | TStmt::Continue => {}
+        TStmt::Block(b) | TStmt::Ghost(b, _) => block(b, go),
+        TStmt::Break | TStmt::Continue | TStmt::Mark => {}
     }
 }
 
@@ -125,6 +126,7 @@ pub fn fold_module(m: &mut Module, weights: Option<&[f64]>) {
         known.push(f(&n.expr));
     }
     let mut go = |e: &mut TExpr| fold(e, weights, &known);
+    m.init.iter_mut().for_each(|s| stmt_exprs(s, &mut go));
     for n in &mut m.nodes {
         n.body.iter_mut().for_each(|s| stmt_exprs(s, &mut go));
     }

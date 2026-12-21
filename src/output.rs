@@ -185,6 +185,29 @@ pub unsafe fn body(ctx: &Ctx, m: &Module, format: Format, tools: &str) -> Result
     }
 }
 
+/// The question side of a pulse: every system and user message, and the user's words alone
+/// (or everything, if the user says nothing).
+///
+/// # Safety
+/// As for `body`.
+pub unsafe fn question(ctx: &Ctx) -> (String, String) {
+    let (mut all, mut said) = (String::new(), String::new());
+    for m in &ctx.msgs {
+        if let Msg::Say(role @ (Role::System | Role::User), t) = m {
+            all += txt(*t);
+            all.push('\n');
+            if let Role::User = role {
+                said += txt(*t);
+                said.push('\n');
+            }
+        }
+    }
+    if said.is_empty() {
+        said = all.clone();
+    }
+    (all, said)
+}
+
 /// Tags as (name, JSON value) pairs.
 ///
 /// # Safety

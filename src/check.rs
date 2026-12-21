@@ -7,8 +7,9 @@ use crate::ast::*;
 use crate::diag::{nearest, Diag, Pos};
 use crate::fold;
 use crate::ir::*;
+use crate::mirror::{address, assigned, calls, mentions, set_outside_counting, usable_name, Piece, Writer};
 use crate::runtime::{self as rt, Helper};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 type Set = BTreeSet<usize>;
 
@@ -33,7 +34,20 @@ struct FnSig {
     ret: Ty,
 }
 
+/// What the checker needs to know while inside a mirror.
+#[derive(Clone)]
+struct Mirrored {
+    code: String,
+    out: Option<usize>,
+    steps: Option<usize>,
+    /// Slot holding the line number the block starts on.
+    line: usize,
+    lines: HashMap<usize, usize>,
+    conds: HashMap<usize, Vec<Piece>>,
+}
+
 /// Where we are while walking one body.
+#[derive(Clone)]
 struct Flow {
     in_fn: Option<usize>,
     in_neuron: bool,
@@ -43,14 +57,16 @@ struct Flow {
     set: Option<Set>,
     /// Uses that rely on another node having set the variable.
     needs: Vec<(usize, Pos)>,
-    /// Jumps out: target node (`None` = end) and what this body had set by then.
-    exits: Vec<(Option<usize>, Set)>,
+    /// Code variables this body has started afresh: nothing in them is defined any more.
+    restarted: BTreeSet<String>,
+    /// Jumps out: target node (`None` = end), what this body had set by then, and what it restarted.
+    exits: Vec<(Option<usize>, Set, BTreeSet<String>)>,
     loops: Vec<bool>,
 }
 
 impl Flow {
     fn new(in_fn: Option<usize>) -> Flow {
-        Flow { in_fn, in_neuron: false, learnable: false, set: Some(Set::new()), needs: vec![], exits: vec![], loops: vec![] }
+        Flow { in_fn, in_neuron: false, learnable: false, set: Some(Set::new()), needs: vec![], restarted: BTreeSet::new(), exits: vec![], loops: vec![] }
     }
 }
 
@@ -76,7 +92,30 @@ struct Checker<'a> {
     node_now: usize,
     in_reward: bool,
     preference: bool,
+    in_function: bool,
+    // ---- mirrors ----
+    /// Set while checking code that must follow another language's rules.
+    lang: Option<Lang>,
+    mirror: Option<Mirrored>,
+    /// Variables that belong to mirrored code, and those with a `name` statement.
+    mirrored: HashSet<String>,
+    renamed: BTreeSet<String>,
+    /// Mirrored variables set by anything other than a counting loop.
+    also_set: HashSet<String>,
+    /// The different headers (language, out, slip, steps) of the mirrors on each code variable.
+    headers: HashMap<String, Vec<Header>>,
+    /// Per node and code variable, the mirror that no other mirror can follow.
+    last_mirrors: HashSet<(usize, String, Pos)>,
+    /// "x is defined in code c", kept as a made-up variable so the path checks cover it.
+    facts: HashMap<(String, String), usize>,
+    fact_code: HashMap<usize, String>,
+    kinds: HashMap<usize, Ty>,
+    lang_fns: HashMap<(usize, Lang), usize>,
+    extra_fns: Vec<Option<Func>>,
+    init: Vec<TStmt>,
 }
+
+type Header = (Lang, Option<String>, Option<String>, Option<String>);
 
 pub fn check(prog: &Program) -> Result<Module, Vec<Diag>> {
     let mut c = Checker {
@@ -100,6 +139,20 @@ pub fn check(prog: &Program) -> Result<Module, Vec<Diag>> {
         node_now: 0,
         in_reward: false,
         preference: false,
+        in_function: false,
+        lang: None,
+        mirror: None,
+        mirrored: HashSet::new(),
+        renamed: BTreeSet::new(),
+        also_set: HashSet::new(),
+        headers: HashMap::new(),
+        last_mirrors: HashSet::new(),
+        facts: HashMap::new(),
+        fact_code: HashMap::new(),
+        kinds: HashMap::new(),
+        lang_fns: HashMap::new(),
+        extra_fns: vec![],
+        init: vec![],
     };
     let module = c.run();
     c.diags.sort_by_key(|d| (d.pos.line, d.pos.col));
@@ -262,7 +315,11 @@ impl<'a> Checker<'a> {
             let params = f.params.iter().map(|p| (p.name.clone(), ty_of(p.ty))).collect();
             self.fns.push(Some(FnSig { params, ret: ty_of(f.ret) }));
         }
-        let fns: Vec<Func> = prog.fns.iter().enumerate().map(|(i, f)| self.function(i, f)).collect();
+        for n in &prog.nodes {
+            self.find_mirrors(&n.body);
+        }
+        self.find_last_mirrors();
+        let mut fns: Vec<Func> = prog.fns.iter().enumerate().map(|(i, f)| self.function(i, f)).collect();
 
         // Links written outside nodes apply where the node's own code ends.
         let mut tails: Vec<Vec<Link>> = prog.nodes.iter().map(|_| vec![]).collect();
@@ -300,7 +357,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            for (t, _) in &flow.exits {
+            for (t, _, _) in &flow.exits {
                 if let Some(t) = t {
                     if seen.insert(*t) {
                         queue.push_back(*t);
@@ -316,9 +373,10 @@ impl<'a> Checker<'a> {
         let mut work = VecDeque::from([entry]);
         while let Some(i) = work.pop_front() {
             let base = entry_set[i].clone().unwrap();
-            for (t, set) in &bodies[i].as_ref().unwrap().1.exits {
+            for (t, set, restarted) in &bodies[i].as_ref().unwrap().1.exits {
                 let Some(t) = *t else { continue };
-                let out: Set = base.union(set).copied().collect();
+                let alive = |v: &usize| self.fact_code.get(v).is_none_or(|c| !restarted.contains(c));
+                let out: Set = base.iter().copied().filter(alive).chain(set.iter().copied()).collect();
                 let new = match &entry_set[t] {
                     None => out,
                     Some(old) => old.intersection(&out).copied().collect(),
@@ -336,6 +394,10 @@ impl<'a> Checker<'a> {
                 for (v, pos) in &flow.needs {
                     if !base.contains(v) && told.insert(*v) {
                         let name = &self.var_names[*v];
+                        if let Some((what, code)) = name.split_once('\0') {
+                            self.diags.push(undefined_in_mirror(*pos, what, code));
+                            continue;
+                        }
                         self.diags.push(
                             Diag::error(*pos, format!("`{}` may not be set yet when `{}` runs", name, prog.nodes[i].name))
                                 .hint(format!("some path of jumps gets here without `let {} = ...`; set it in `start`, or on every path", name)),
@@ -358,9 +420,16 @@ impl<'a> Checker<'a> {
                     .hint("write messages with `user \"...\"` and `assistant \"...\"`"),
             );
         }
+        if let Some(mix) = &prog.mix {
+            let name = self.pool.text(&mix.tag);
+            if !bodies.iter().flatten().any(|(b, _)| tags(b, name)) {
+                self.err(Diag::error(mix.pos, format!("nothing sets the tag `{}` this mix is about", mix.tag)).hint(format!("write `tag {} = ...` in a node", mix.tag)));
+            }
+        }
         if self.diags.iter().any(|d| !d.warning) {
             return None;
         }
+        fns.extend(std::mem::take(&mut self.extra_fns).into_iter().flatten());
         let nodes = prog
             .nodes
             .iter()
@@ -376,6 +445,8 @@ impl<'a> Checker<'a> {
             name: prog.name.clone(),
             seed: prog.seed,
             learn: prog.learn.clone(),
+            mix: prog.mix.clone(),
+            init: std::mem::take(&mut self.init),
             pool: std::mem::take(&mut self.pool),
             slots: self.var_names.len(),
             nodes,
@@ -463,6 +534,7 @@ impl<'a> Checker<'a> {
         let vars = std::mem::take(&mut self.vars);
         let names = std::mem::take(&mut self.var_names);
         let broken = self.broken.clone();
+        let outer = (std::mem::replace(&mut self.in_function, true), self.mirror.take());
         let mut flow = Flow::new(Some(index));
         for p in &f.params {
             let ty = ty_of(p.ty);
@@ -485,7 +557,9 @@ impl<'a> Checker<'a> {
         self.vars = vars;
         self.var_names = names;
         self.broken = broken;
-        Func { name: f.name.clone(), params: f.params.len(), slots, ret: ty_of(f.ret), body, line: f.pos.line }
+        (self.in_function, self.mirror) = outer;
+        let shallow = self.lang.is_some();
+        Func { name: f.name.clone(), params: f.params.len(), slots, ret: ty_of(f.ret), shallow, body, line: f.pos.line }
     }
 
     /// The slot for a variable, making it on first sight. A variable keeps one type for good.
@@ -503,6 +577,18 @@ impl<'a> Checker<'a> {
         };
         if let Some(t) = taken {
             self.err(Diag::error(pos, format!("`{}` is the name of a {}", name, t)).hint("choose another variable name"));
+            return None;
+        }
+        if !self.in_function && self.lang.is_none() && self.mirrored.contains(name) {
+            self.broken.insert(name.to_string());
+            self.err(
+                Diag::error(pos, format!("`{}` belongs to mirrored code, so only a mirror can change it", name))
+                    .hint("use another name out here; a mirror writes outside values in as literals"),
+            );
+            return None;
+        }
+        if self.lang.is_some() && !usable_name(name) {
+            self.err(Diag::error(pos, format!("`{}` already means something in Python or JavaScript", name)).hint("choose another name in mirrored code"));
             return None;
         }
         if let Some((slot, old)) = self.vars.get(name).copied() {
@@ -548,11 +634,22 @@ impl<'a> Checker<'a> {
 
     fn assign(&mut self, name: &str, v: TExpr, pos: Pos, flow: &mut Flow) -> Option<TStmt> {
         let slot = self.declare(name, v.ty, pos)?;
+        self.no_quiet_widening(v.ty, self.vars[name].1, pos)?;
         let v = convert(v, self.vars[name].1).ok()?;
         if let Some(s) = &mut flow.set {
             s.insert(slot);
         }
+        self.define(name, flow);
         Some(TStmt::Let(slot, v))
+    }
+
+    /// Python tells 5 and 5.0 apart, so mirrored code has to say which it means.
+    fn no_quiet_widening(&mut self, from: Ty, to: Ty, pos: Pos) -> Option<()> {
+        if self.lang == Some(Lang::Python) && widens(from, to) {
+            self.err(Diag::error(pos, "this is an int where the mirrored code needs a real, and Python would print them differently").hint("write 5.0, or real(x)"));
+            return None;
+        }
+        Some(())
     }
 
     fn cond(&mut self, e: &Expr, flow: &mut Flow) -> Option<TExpr> {
@@ -561,6 +658,45 @@ impl<'a> Checker<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt, flow: &mut Flow) -> Option<TStmt> {
+        let made = self.stmt_inner(s, flow)?;
+        let line = s.pos.line;
+        let fresh = match &s.kind {
+            StmtKind::Let(n, _) | StmtKind::Set(n, None, _) if !self.in_function && self.headers.contains_key(n) => Some(n),
+            _ => None,
+        };
+        if let Some(code) = fresh {
+            // The code starts again, so nothing is defined in it and no slip has been placed.
+            if !flow.loops.is_empty() {
+                self.err(Diag::error(s.pos, format!("mirrored code in `{}` cannot be started afresh inside a loop", code)).hint("loop over nodes instead, or use `+=`"));
+            }
+            let facts = &self.fact_code;
+            if let Some(set) = &mut flow.set {
+                set.retain(|v| facts.get(v) != Some(code));
+            }
+            flow.restarted.insert(code.clone());
+            let mut all = vec![made];
+            let placed = self.hidden(&format!("\0placed@{}", code), Ty::Int);
+            all.push(TStmt::Let(placed, TExpr::int(0, line)));
+            if self.headers[code].len() > 1 {
+                let head = self.hidden(&format!("\0head@{}", code), Ty::Int);
+                all.push(TStmt::Let(head, TExpr::int(0, line)));
+            }
+            for n in self.renamed.clone() {
+                let used = self.hidden(&format!("{}\0used", n), Ty::Int);
+                all.push(TStmt::Let(used, TExpr::int(0, line)));
+            }
+            return Some(TStmt::Block(all));
+        }
+        match (&s.kind, self.mirror.clone()) {
+            (StmtKind::Let(n, _) | StmtKind::Set(n, ..), Some(m)) if m.steps.is_some() => {
+                let note = self.assignment_step(&m, s, n);
+                Some(TStmt::Block(vec![made, note]))
+            }
+            _ => Some(made),
+        }
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt, flow: &mut Flow) -> Option<TStmt> {
         let pos = s.pos;
         let line = pos.line;
         if flow.in_fn.is_some() {
@@ -571,6 +707,11 @@ impl<'a> Checker<'a> {
                 StmtKind::Tag(..) => "tag",
                 StmtKind::Call(..) => "call",
                 StmtKind::Fire(_) => "a jump",
+                StmtKind::Mirror(_) => "a mirror",
+                StmtKind::Rename(..) => "name",
+                StmtKind::Solve { .. } => "solve",
+                StmtKind::Print(_) => "print",
+                StmtKind::Use(_) => "use",
                 _ => "",
             };
             if !what.is_empty() {
@@ -606,39 +747,51 @@ impl<'a> Checker<'a> {
                         v
                     }
                     Some(op) => {
-                        let old = Expr { kind: ExprKind::Name(name.clone()), pos };
-                        let whole = ExprKind::Bin(*op, Box::new(old), Box::new(e.clone()));
-                        self.expr(&Expr { kind: whole, pos }, flow)?
+                        let old = self.name(name, pos, flow);
+                        let v = self.expr(e, flow);
+                        self.binary(*op, old?, v?, pos)?
                     }
                 };
                 self.assign(name, v, pos, flow)
             }
-            StmtKind::If(c, a, b) => {
-                let c = self.cond(c, flow);
+            StmtKind::If(c0, a, b) => {
+                let c = self.cond(c0, flow);
                 let before = flow.set.clone();
-                let a = self.block(a, flow);
+                let mut a = self.block(a, flow);
                 let after_a = std::mem::replace(&mut flow.set, before);
-                let b = self.block(b, flow);
+                let mut b = self.block(b, flow);
+                if let Some(m) = self.mirror.clone().filter(|m| m.steps.is_some()) {
+                    a.insert(0, self.condition_step(&m, s, c0, true));
+                    b.insert(0, self.condition_step(&m, s, c0, false));
+                }
                 flow.set = match (after_a, flow.set.take()) {
                     (Some(x), Some(y)) => Some(x.intersection(&y).copied().collect()),
                     (x, y) => x.or(y),
                 };
                 Some(TStmt::If(c?, a, b))
             }
-            StmtKind::While(c, body) => {
-                let c = self.cond(c, flow);
+            StmtKind::While(c0, body) => {
+                let c = self.cond(c0, flow);
                 let before = flow.set.clone();
                 flow.loops.push(false);
                 let body = self.block(body, flow);
                 let breaks = flow.loops.pop().unwrap();
                 let forever = matches!(&c, Some(c) if matches!(c.kind, TK::Const(1))) && !breaks;
                 flow.set = if forever { None } else { before };
+                if let Some(m) = self.mirror.clone().filter(|m| m.steps.is_some()) {
+                    let (yes, no) = (self.condition_step(&m, s, c0, true), self.condition_step(&m, s, c0, false));
+                    let mut all = vec![TStmt::If(c?, vec![yes], vec![no, TStmt::Break])];
+                    all.extend(body);
+                    return Some(TStmt::While(TExpr::new(TK::Const(1), Ty::Bool, line), all, line));
+                }
                 Some(TStmt::While(c?, body, line))
             }
             StmtKind::ForRange { var, lo, hi, inclusive, body } => {
                 let a = self.expr(lo, flow).and_then(|e| self.want(e, Ty::Int, lo.pos, "a loop bound"));
                 let b = self.expr(hi, flow).and_then(|e| self.want(e, Ty::Int, hi.pos, "a loop bound"));
-                let (var, body) = self.loop_body(var, Ty::Int, pos, body, flow);
+                let name = var;
+                let (var, mut body) = self.loop_body(var, Ty::Int, pos, body, flow);
+                self.loop_step(s, name, &mut body);
                 Some(TStmt::ForRange { var: var?, lo: a?, hi: b?, inclusive: *inclusive, body, line })
             }
             StmtKind::ForIn { var, list, body } => {
@@ -655,7 +808,9 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 };
-                let (var, body) = self.loop_body(var, e.ty(), pos, body, flow);
+                let name = var;
+                let (var, mut body) = self.loop_body(var, e.ty(), pos, body, flow);
+                self.loop_step(s, name, &mut body);
                 Some(TStmt::ForIn { var: var?, list: l, body, line })
             }
             StmtKind::Require(e) => Some(TStmt::Require(self.cond(e, flow)?, line)),
@@ -690,6 +845,28 @@ impl<'a> Checker<'a> {
                 let ret = self.fns[f].as_ref().unwrap().ret;
                 Some(TStmt::Return(self.want(v?, ret, e.pos, "the return value")?))
             }
+            StmtKind::Mirror(m) => self.mirror_block(m, pos, flow),
+            StmtKind::Rename(var, e) => self.rename(var, e, pos, flow),
+            StmtKind::Solve { count, vars, rules } => self.solve(count, vars, rules, pos, flow),
+            StmtKind::Print(args) => self.print(s, args, flow),
+            StmtKind::Use(f) => {
+                let (Some(m), Some(lang)) = (self.mirror.clone(), self.lang) else {
+                    self.err(Diag::error(pos, "`use` only works inside a mirror"));
+                    return None;
+                };
+                let Some(i) = self.prog.fns.iter().position(|x| x.name == *f) else {
+                    self.err(Diag::error(pos, format!("there is no function named `{}`", f)));
+                    return None;
+                };
+                for i in self.with_helpers(i) {
+                    self.lang_fn(i, lang);
+                    let fact = self.fact(&format!("{}()", self.prog.fns[i].name), &m.code);
+                    if let Some(set) = &mut flow.set {
+                        set.insert(fact);
+                    }
+                }
+                Some(TStmt::Block(vec![]))
+            }
             StmtKind::Break | StmtKind::Continue => {
                 flow.set = None;
                 let Some(l) = flow.loops.last_mut() else {
@@ -711,6 +888,9 @@ impl<'a> Checker<'a> {
         let before = flow.set.clone();
         if let (Some(v), Some(s)) = (slot, &mut flow.set) {
             s.insert(v);
+        }
+        if slot.is_some() {
+            self.define(var, flow);
         }
         flow.loops.push(false);
         let body = self.block(body, flow);
@@ -780,7 +960,7 @@ impl<'a> Checker<'a> {
                     v.and_then(|v| self.want_number(v, e.pos, "an activation"))
                 }
             };
-            flow.exits.push((target, set.clone()));
+            flow.exits.push((target, set.clone(), flow.restarted.clone()));
             let id = self.links.len();
             self.links.push((self.node_now, target));
             match (when, act) {
@@ -803,13 +983,20 @@ impl<'a> Checker<'a> {
     fn need(&mut self, slot: usize, pos: Pos, flow: &mut Flow) {
         if let Some(s) = &flow.set {
             if !s.contains(&slot) {
-                flow.needs.push((slot, pos));
+                match self.fact_code.get(&slot) {
+                    Some(code) if flow.restarted.contains(code) => {
+                        let what = self.var_names[slot].split('\0').next().unwrap_or("").to_string();
+                        self.diags.push(undefined_in_mirror(pos, &what, code));
+                    }
+                    _ => flow.needs.push((slot, pos)),
+                }
             }
         }
     }
 
     /// Checks a value against the type it must have, widening int to real.
     fn want(&mut self, e: TExpr, ty: Ty, pos: Pos, what: &str) -> Option<TExpr> {
+        self.no_quiet_widening(e.ty, ty, pos)?;
         let e = match convert(e, ty) {
             Ok(e) => return Some(e),
             Err(e) => e,
@@ -930,6 +1117,13 @@ impl<'a> Checker<'a> {
         let line = pos.line;
         if let Some((slot, ty)) = self.vars.get(name).copied() {
             self.need(slot, pos, flow);
+            if let Some(m) = &self.mirror {
+                if self.mirrored.contains(name) {
+                    let code = m.code.clone();
+                    let fact = self.fact(name, &code);
+                    self.need(fact, pos, flow);
+                }
+            }
             return Some(TExpr::new(TK::Var(slot), ty, line));
         }
         if let Some(c) = self.consts.get(name) {
@@ -953,6 +1147,27 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, e: &Expr, flow: &mut Flow) -> Option<TExpr> {
+        let v = self.expr_inner(e, flow);
+        if let (Some(_), Some(v)) = (self.lang, &v) {
+            self.kinds.insert(address(e), v.ty);
+        }
+        v
+    }
+
+    fn js(&self) -> bool {
+        self.lang == Some(Lang::JavaScript)
+    }
+
+    /// Int to real, by the rules of the language being mirrored if any.
+    fn widen(&self, e: TExpr) -> TExpr {
+        if self.lang.is_some() && e.ty == Ty::Int && !matches!(e.kind, TK::Const(_)) {
+            let line = e.line;
+            return TExpr::new(TK::Helper(rt::exact_real, vec![e]), Ty::Real, line);
+        }
+        widen(e)
+    }
+
+    fn expr_inner(&mut self, e: &Expr, flow: &mut Flow) -> Option<TExpr> {
         let pos = e.pos;
         let line = pos.line;
         Some(match &e.kind {
@@ -968,6 +1183,9 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let ty = v.ty;
+                if self.js() && ty == Ty::Int {
+                    return Some(TExpr::new(TK::Helper(rt::js_neg, vec![v]), ty, line));
+                }
                 TExpr::new(TK::Neg(Box::new(v)), ty, line)
             }
             ExprKind::Not(a) => TExpr::new(TK::Not(Box::new(self.cond(a, flow)?)), Ty::Bool, line),
@@ -975,6 +1193,8 @@ impl<'a> Checker<'a> {
                 let c = self.cond(c, flow);
                 let (a, b2) = (self.expr(a, flow), self.expr(b, flow));
                 let (c, mut a, mut b2) = (c?, a?, b2?);
+                self.no_quiet_widening(a.ty, b2.ty, pos)?;
+                self.no_quiet_widening(b2.ty, a.ty, pos)?;
                 if a.ty == Ty::Int && b2.ty == Ty::Real {
                     a = widen(a);
                 } else if a.ty == Ty::Real && b2.ty == Ty::Int {
@@ -1076,6 +1296,9 @@ impl<'a> Checker<'a> {
                 let vals: Vec<Option<TExpr>> = items.iter().map(|i| self.expr(i, flow)).collect();
                 let mut vals: Vec<TExpr> = vals.into_iter().collect::<Option<_>>()?;
                 if vals.iter().any(|v| v.ty == Ty::Real) {
+                    if let Some(k) = vals.iter().position(|v| v.ty == Ty::Int) {
+                        self.no_quiet_widening(Ty::Int, Ty::Real, items[k].pos)?;
+                    }
                     vals = vals.into_iter().map(|v| if v.ty == Ty::Int { widen(v) } else { v }).collect();
                 }
                 let ty = vals[0].ty;
@@ -1143,6 +1366,9 @@ impl<'a> Checker<'a> {
             self.err(d);
             return None;
         }
+        if let Some(l) = self.lang {
+            return self.foreign(v, flags(l), pos);
+        }
         let (line, code) = (v.line, TExpr::int(v.ty.code() as i64, v.line));
         Some(TExpr::new(TK::Helper(rt::to_text, vec![v, code]), Ty::Text, line))
     }
@@ -1181,6 +1407,9 @@ impl<'a> Checker<'a> {
             return None;
         }
         let line = v.line;
+        if self.lang.is_some() {
+            spec |= 1 << 17;
+        }
         let (spec, code) = (TExpr::int(spec as i64, line), TExpr::int(v.ty.code() as i64, line));
         Some(TExpr::new(TK::Helper(rt::fmt_num, vec![v, spec, code]), Ty::Text, line))
     }
@@ -1211,9 +1440,9 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         if a.ty == Ty::Int && b.ty == Ty::Real {
-            a = widen(a);
+            a = self.widen(a);
         } else if a.ty == Ty::Real && b.ty == Ty::Int {
-            b = widen(b);
+            b = self.widen(b);
         }
         let ty = a.ty;
         let same = a.ty == b.ty;
@@ -1265,12 +1494,24 @@ impl<'a> Checker<'a> {
             return None;
         }
         let real = ty == Ty::Real;
+        if self.js() && !real {
+            let whole = |e| Some(TExpr::new(TK::Helper(rt::js_int, vec![e]), Ty::Int, line));
+            match op {
+                BinOp::Add => return whole(TExpr::new(TK::Bin(Op::Add, bx(a), bx(b)), ty, line)),
+                BinOp::Sub => return whole(TExpr::new(TK::Bin(Op::Sub, bx(a), bx(b)), ty, line)),
+                BinOp::Pow => return whole(TExpr::new(TK::Helper(rt::pow_int, vec![a, b]), ty, line)),
+                BinOp::Mul => return done(TK::Helper(rt::js_mul, vec![a, b, TExpr::int(rt::IS_TIMES, line)]), ty),
+                BinOp::FloorDiv => return done(TK::Helper(rt::js_floor_div, vec![a, b, TExpr::int(rt::IS_DIVIDE, line)]), ty),
+                BinOp::Mod => return done(TK::Helper(rt::js_rem, vec![a, b]), ty),
+                _ => {}
+            }
+        }
         match op {
             BinOp::Add => done(TK::Bin(Op::Add, bx(a), bx(b)), ty),
             BinOp::Sub => done(TK::Bin(Op::Sub, bx(a), bx(b)), ty),
             BinOp::Mul => done(TK::Bin(Op::Mul, bx(a), bx(b)), ty),
             BinOp::Div => {
-                let (a, b) = if real { (a, b) } else { (widen(a), widen(b)) };
+                let (a, b) = if real { (a, b) } else { (self.widen(a), self.widen(b)) };
                 done(TK::Bin(Op::Div, bx(a), bx(b)), Ty::Real)
             }
             BinOp::FloorDiv if real => done(TK::Helper(rt::real_floor_div, vec![a, b]), ty),
@@ -1338,6 +1579,13 @@ impl<'a> Checker<'a> {
                     return Some(None);
                 }
                 let Some(key) = self.to_text(v[0].clone(), args[0].pos) else { return Some(None) };
+                if let Some(TK::Const(b)) = v.get(1).map(|s| &s.kind) {
+                    let x = if v[1].ty == Ty::Real { f64::from_bits(*b) } else { *b as i64 as f64 };
+                    if !(x > 0.0 && x <= 1.0) {
+                        self.err(Diag::error(args[1].pos, "a target share goes from 0 to 1").hint("write 0.3 for 30%"));
+                        return Some(None);
+                    }
+                }
                 let share = match v.get(1) {
                     Some(s) => self.want(s.clone(), Ty::Real, args[1].pos, "the target share"),
                     None => Some(TExpr::real(0.0, line)),
@@ -1365,7 +1613,19 @@ impl<'a> Checker<'a> {
             for ((v, (p, ty)), a) in vals.into_iter().zip(&params).zip(args) {
                 out.push(self.want(v, *ty, a.pos, &format!("`{}`", p))?);
             }
+            if let Some(lang) = self.lang {
+                if let Some(m) = &self.mirror {
+                    let code = m.code.clone();
+                    let fact = self.fact(&format!("{}()", name), &code);
+                    self.need(fact, pos, flow);
+                }
+                let i = self.lang_fn(i, lang);
+                return Some(TExpr::new(TK::CallFn(i, out), ret, line));
+            }
             return Some(TExpr::new(TK::CallFn(i, out), ret, line));
+        }
+        if let Some(r) = self.foreign_call(name, &vals, line) {
+            return Some(r);
         }
         if let Some(r) = self.special_call(name, &vals, args, pos) {
             return r;
@@ -1407,11 +1667,22 @@ impl<'a> Checker<'a> {
                 'L' => Ty::List(elem?),
                 _ => elem?.ty(),
             };
-            return Some(TExpr::new(TK::Helper(b.3, out), ty, line));
+            if name == "append" {
+                self.no_quiet_widening(vals[1].ty, elem?.ty(), args[1].pos)?;
+            }
+            let made = TExpr::new(TK::Helper(b.3, out), ty, line);
+            if self.js() && name == "sum" {
+                return Some(TExpr::new(TK::Helper(rt::js_int, vec![made]), ty, line));
+            }
+            return Some(made);
         }
         let got: Vec<&str> = vals.iter().map(|v| v.ty.name()).collect();
         let sigs: Vec<String> = overloads.iter().map(|b| signature(b)).collect();
         let d = Diag::error(pos, format!("`{}` does not take ({})", name, got.join(", ")));
+        if name == "int" && vals.len() == 2 {
+            self.err(d.hint("for a random whole number, use rand(lo, hi)"));
+            return None;
+        }
         self.err(if sigs.is_empty() { d.hint(format!("{} takes one number or value", name)) } else { d.hint(format!("use {}", sigs.join(" or "))) });
         None
     }
@@ -1481,6 +1752,27 @@ pub fn widen(e: TExpr) -> TExpr {
     e
 }
 
+fn flags(l: Lang) -> u64 {
+    if l == Lang::Python { rt::PYTHON } else { rt::JAVASCRIPT }
+}
+
+fn undefined_in_mirror(pos: Pos, what: &str, code: &str) -> Diag {
+    if let Some(f) = what.strip_suffix("()") {
+        return Diag::error(pos, format!("`{}` may not be defined yet in the code in `{}`", f, code)).hint(format!("write `use {}` in the mirror before calling it", f));
+    }
+    Diag::error(pos, format!("`{}` may not be set yet in the code in `{}`", what, code))
+        .hint("a mirror on every path to here has to set it first; a value from outside needs a name of its own")
+}
+
+fn tags(b: &[TStmt], name: u64) -> bool {
+    b.iter().any(|s| match s {
+        TStmt::Tag(n, _) => *n == name,
+        TStmt::If(_, a, b) => tags(a, name) || tags(b, name),
+        TStmt::While(_, b, _) | TStmt::ForRange { body: b, .. } | TStmt::ForIn { body: b, .. } | TStmt::Block(b) => tags(b, name),
+        _ => false,
+    })
+}
+
 fn parser_type(name: &str) -> bool {
     crate::parser::type_name(name).is_some()
 }
@@ -1498,7 +1790,784 @@ fn writes(b: &[TStmt]) -> bool {
     b.iter().any(|s| match s {
         TStmt::Say(..) | TStmt::Call(..) => true,
         TStmt::If(_, a, b) => writes(a) || writes(b),
-        TStmt::While(_, b, _) | TStmt::ForRange { body: b, .. } | TStmt::ForIn { body: b, .. } => writes(b),
+        TStmt::While(_, b, _) | TStmt::ForRange { body: b, .. } | TStmt::ForIn { body: b, .. } | TStmt::Block(b) => writes(b),
         _ => false,
     })
+}
+
+// ---- mirrors ----
+
+impl<'a> Checker<'a> {
+    /// Finds out ahead of time which variables belong to mirrored code.
+    fn find_mirrors(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Mirror(m) => {
+                    let mut names = vec![];
+                    assigned(&m.body, &mut names);
+                    self.mirrored.extend(names);
+                    set_outside_counting(&m.body, &mut self.also_set);
+                    let Some(code) = &m.code else { continue };
+                    let header = (m.lang, m.out.clone(), m.slip.clone(), m.steps.clone());
+                    let known = self.headers.entry(code.clone()).or_default();
+                    if !known.contains(&header) {
+                        known.push(header);
+                    }
+                }
+                StmtKind::Rename(n, _) => drop(self.renamed.insert(n.clone())),
+                StmtKind::If(_, a, b) => {
+                    self.find_mirrors(a);
+                    self.find_mirrors(b);
+                }
+                StmtKind::While(_, b) | StmtKind::ForRange { body: b, .. } | StmtKind::ForIn { body: b, .. } => {
+                    self.find_mirrors(b);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// A slip has to land in the last mirror of a program at the latest, so find out which
+    /// mirrors nothing can follow.
+    fn find_last_mirrors(&mut self) {
+        /// Mirrors (with whether they sit in a loop) and jump targets of a body.
+        fn scan(b: &[Stmt], in_loop: bool, mirrors: &mut Vec<(String, Pos, bool)>, to: &mut Vec<String>) {
+            for s in b {
+                match &s.kind {
+                    StmtKind::Mirror(Mirror { code: Some(c), .. }) => mirrors.push((c.clone(), s.pos, in_loop)),
+                    StmtKind::Fire(links) => to.extend(links.iter().map(|l| l.target.clone())),
+                    StmtKind::If(_, x, y) => {
+                        scan(x, in_loop, mirrors, to);
+                        scan(y, in_loop, mirrors, to);
+                    }
+                    StmtKind::While(_, x) | StmtKind::ForRange { body: x, .. } | StmtKind::ForIn { body: x, .. } => scan(x, true, mirrors, to),
+                    _ => {}
+                }
+            }
+        }
+        let prog = self.prog;
+        let index: HashMap<&str, usize> = prog.nodes.iter().enumerate().map(|(i, n)| (n.name.as_str(), i)).collect();
+        let mut all = vec![];
+        for n in &prog.nodes {
+            let (mut mirrors, mut to) = (vec![], vec![]);
+            scan(&n.body, false, &mut mirrors, &mut to);
+            for (_, _, links) in prog.links.iter().filter(|l| l.0 == n.name) {
+                to.extend(links.iter().map(|l| l.target.clone()));
+            }
+            all.push((mirrors, to.iter().filter_map(|t| index.get(t.as_str()).copied()).collect::<Vec<_>>()));
+        }
+        for i in 0..all.len() {
+            let mut last: HashMap<&String, (Pos, bool)> = HashMap::new();
+            for (code, pos, in_loop) in &all[i].0 {
+                last.insert(code, (*pos, *in_loop));
+            }
+            if last.is_empty() {
+                continue;
+            }
+            let (mut seen, mut queue) = (HashSet::new(), all[i].1.clone());
+            while let Some(k) = queue.pop() {
+                if seen.insert(k) {
+                    queue.extend(&all[k].1);
+                }
+            }
+            for (code, (pos, in_loop)) in last {
+                if !in_loop && !seen.iter().any(|k| all[*k].0.iter().any(|m| m.0 == *code)) {
+                    self.last_mirrors.insert((i, code.clone(), pos));
+                }
+            }
+        }
+    }
+
+    /// A slot no program can name. It starts at zero.
+    fn hidden(&mut self, name: &str, ty: Ty) -> usize {
+        if let Some((slot, _)) = self.vars.get(name) {
+            return *slot;
+        }
+        let slot = self.var_names.len();
+        self.var_names.push(name.to_string());
+        self.vars.insert(name.to_string(), (slot, ty));
+        let zero = self.zero(ty);
+        self.init.push(TStmt::Let(slot, zero));
+        slot
+    }
+
+    fn zero(&mut self, ty: Ty) -> TExpr {
+        let bits = match ty {
+            Ty::Text => self.pool.text(""),
+            Ty::List(_) => self.pool.list(&[]),
+            _ => 0,
+        };
+        TExpr::new(TK::Const(bits), ty, 0)
+    }
+
+    fn fact(&mut self, what: &str, code: &str) -> usize {
+        let key = (what.to_string(), code.to_string());
+        if let Some(f) = self.facts.get(&key) {
+            return *f;
+        }
+        let slot = self.var_names.len();
+        self.var_names.push(format!("{}\0{}", what, code));
+        self.facts.insert(key, slot);
+        self.fact_code.insert(slot, code.to_string());
+        slot
+    }
+
+    /// Notes that the mirrored code now sets `name`.
+    fn define(&mut self, name: &str, flow: &mut Flow) {
+        if let Some(m) = &self.mirror {
+            let code = m.code.clone();
+            let fact = self.fact(name, &code);
+            if let Some(s) = &mut flow.set {
+                s.insert(fact);
+            }
+        }
+    }
+
+    /// An existing text variable a mirror adds to.
+    fn text_target(&mut self, name: &str, pos: Pos, flow: &mut Flow) -> Option<usize> {
+        match self.vars.get(name).copied() {
+            Some((slot, Ty::Text)) if !self.mirrored.contains(name) => {
+                self.need(slot, pos, flow);
+                Some(slot)
+            }
+            _ => {
+                self.err(Diag::error(pos, format!("`{}` must be a text variable that is already set", name)).hint(format!("write `let {} = \"\"` before the mirror", name)));
+                None
+            }
+        }
+    }
+
+    fn mirror_block(&mut self, m: &Mirror, pos: Pos, flow: &mut Flow) -> Option<TStmt> {
+        let line = pos.line;
+        let Some(code_name) = m.code.clone() else {
+            self.err(Diag::error(pos, "a mirror needs somewhere to write its source").hint("let c = \"\"  mirror python (code: c) { ... }"));
+            return None;
+        };
+        let code = self.text_target(&code_name, pos, flow);
+        let mut target = |c: &mut Self, n: &Option<String>| match n {
+            Some(n) => c.text_target(n, pos, flow).map(Some),
+            None => Some(None),
+        };
+        let (out, slip, steps) = (target(self, &m.out), target(self, &m.slip), target(self, &m.steps));
+        let (code, out, slip, steps) = (code?, out?, slip?, steps?);
+        let mut different = vec![Some(code), out, slip, steps];
+        different.retain(|x| x.is_some());
+        let count = different.len();
+        different.sort();
+        different.dedup();
+        if different.len() != count {
+            self.err(Diag::error(pos, "code, out, slip and steps need a different variable each"));
+            return None;
+        }
+
+        // First walk: only to learn the types, which decide how the source is written.
+        let errors = |c: &Self| c.diags.iter().filter(|d| !d.warning).count();
+        let (notes, before) = (self.diags.len(), errors(self));
+        let start = self.hidden("\0line", Ty::Int);
+        let context = Mirrored { code: code_name.clone(), out, steps: None, line: start, lines: HashMap::new(), conds: HashMap::new() };
+        self.mirror_walk(m, context.clone(), &mut flow.clone());
+        if errors(self) > before {
+            return None;
+        }
+        self.diags.truncate(notes);
+
+        let defs = self.definitions(m, pos)?;
+        let fns: HashSet<String> = self.prog.fns.iter().map(|f| f.name.clone()).collect();
+        let types: HashMap<String, Ty> = self.mirrored.iter().filter_map(|n| self.vars.get(n).map(|v| (n.clone(), v.1))).collect();
+        for n in &fns {
+            if types.contains_key(n) {
+                self.err(Diag::error(pos, format!("mirrored code cannot use `{}` for both a function and a variable", n)));
+                return None;
+            }
+        }
+        let kinds = std::mem::take(&mut self.kinds);
+        let mut w = Writer::new(m.lang, &types, &fns, &kinds, &defs, false);
+        w.also_set = self.also_set.clone();
+        let wrote = w.block(&m.body, 0);
+        let (pieces, lines, conds) = (w.out, w.lines, w.conds);
+        self.kinds = kinds;
+        if let Err(d) = wrote {
+            self.err(d);
+            return None;
+        }
+
+        // Second walk: the real thing.
+        let mut all = vec![];
+        let known = &self.headers[&code_name];
+        if known.len() > 1 {
+            // Paths may differ in language, but one piece of code has to stick to one.
+            let me = (m.lang, m.out.clone(), m.slip.clone(), m.steps.clone());
+            let id = known.iter().position(|h| *h == me).unwrap() as i64 + 1;
+            let head = self.hidden(&format!("\0head@{}", code_name), Ty::Int);
+            let args = vec![TExpr::new(TK::Var(head), Ty::Int, line), TExpr::int(id, line)];
+            all.push(TStmt::Let(head, TExpr::new(TK::Helper(rt::same_head, args), Ty::Int, line)));
+        }
+        if steps.is_some() {
+            let so_far = TExpr::new(TK::Var(code), Ty::Text, line);
+            all.push(TStmt::Let(start, TExpr::new(TK::Helper(rt::line_count, vec![so_far]), Ty::Int, line)));
+        }
+        let source = self.render(&pieces, m.lang, flow, line)?;
+        all.push(self.add_text(code, source, line));
+        for n in self.renamed.clone() {
+            if pieces.iter().any(|p| matches!(p, Piece::Var(v) if *v == n)) {
+                let used = self.hidden(&format!("{}\0used", n), Ty::Int);
+                all.push(TStmt::Let(used, TExpr::int(1, line)));
+            }
+        }
+        let mut ghost_flow = flow.clone();
+        if slip.is_some() {
+            all.push(TStmt::Mark);
+        }
+        all.extend(self.mirror_walk(m, Mirrored { steps, lines, conds, ..context.clone() }, flow));
+        if let Some(slip) = slip {
+            let notes = self.diags.len();
+            let mut copy = self.mirror_walk(m, Mirrored { out: Some(slip), ..context }, &mut ghost_flow);
+            self.diags.truncate(notes);
+            all.extend(self.haunt(&mut copy, &code_name, pos));
+        }
+        Some(TStmt::Block(all))
+    }
+
+    fn mirror_walk(&mut self, m: &Mirror, context: Mirrored, flow: &mut Flow) -> Vec<TStmt> {
+        let loops = std::mem::take(&mut flow.loops);
+        let lang = self.lang.replace(m.lang);
+        let old = self.mirror.replace(context);
+        let body = self.block(&m.body, flow);
+        self.mirror = old;
+        self.lang = lang;
+        flow.loops = loops;
+        body
+    }
+
+    /// Turns a copy of a block's code into the faulty run: it works on variables of its own,
+    /// and at most one spot in the whole program goes slightly wrong.
+    fn haunt(&mut self, copy: &mut Vec<TStmt>, code: &str, pos: Pos) -> Vec<TStmt> {
+        let line = pos.line;
+        let mut own: HashMap<usize, usize> = HashMap::new();
+        let mut names: Vec<String> = self.mirrored.iter().cloned().collect();
+        names.sort();
+        for n in names {
+            if let Some((slot, ty)) = self.vars.get(&n).copied() {
+                own.insert(slot, self.hidden(&format!("{}\0slip", n), ty));
+            }
+        }
+        let site = self.hidden("\0site", Ty::Int);
+        let placed = self.hidden(&format!("\0placed@{}", code), Ty::Int);
+        let mut spots = 0;
+        haunt_block(copy, &own, site, &mut spots);
+        let var = |s| TExpr::new(TK::Var(s), Ty::Int, line);
+        // It may be left for a later mirror if there can be one.
+        let always = self.last_mirrors.contains(&(self.node_now, code.to_string(), pos)) as i64;
+        let place = TExpr::new(TK::Helper(rt::place_slip, vec![var(placed), TExpr::int(spots, line), TExpr::int(always, line)]), Ty::Int, line);
+        let here = TExpr::new(TK::Cmp(Cmp::Ge, Box::new(var(site)), Box::new(TExpr::int(0, line))), Ty::Bool, line);
+        vec![
+            TStmt::Let(site, place),
+            TStmt::If(here, vec![TStmt::Let(placed, TExpr::int(1, line))], vec![]),
+            TStmt::Ghost(std::mem::take(copy), line),
+        ]
+    }
+
+    /// A function and everything it calls, deepest first.
+    fn with_helpers(&self, i: usize) -> Vec<usize> {
+        fn go(c: &Checker, i: usize, seen: &mut Vec<usize>, out: &mut Vec<usize>) {
+            if seen.contains(&i) {
+                return;
+            }
+            seen.push(i);
+            let mut names = vec![];
+            calls(&c.prog.fns[i].body, &mut names);
+            for n in names {
+                if let Some(k) = c.prog.fns.iter().position(|f| f.name == n) {
+                    go(c, k, seen, out);
+                }
+            }
+            out.push(i);
+        }
+        let mut out = vec![];
+        go(self, i, &mut vec![], &mut out);
+        out
+    }
+
+    /// The version of a function that follows another language's rules.
+    fn lang_fn(&mut self, i: usize, lang: Lang) -> usize {
+        if let Some(f) = self.lang_fns.get(&(i, lang)) {
+            return *f;
+        }
+        let at = self.extra_fns.len();
+        self.extra_fns.push(None);
+        self.lang_fns.insert((i, lang), self.prog.fns.len() + at);
+        let prog = self.prog;
+        let old = self.lang.replace(lang);
+        if !usable_name(&prog.fns[i].name) {
+            self.err(Diag::error(prog.fns[i].pos, format!("`{}` already means something in Python or JavaScript", prog.fns[i].name)).hint("rename the function to mirror it"));
+        }
+        let f = self.function(i, &prog.fns[i]);
+        self.lang = old;
+        self.extra_fns[at] = Some(f);
+        self.prog.fns.len() + at
+    }
+
+    /// Source for every function the mirror brings in with `use`.
+    fn definitions(&mut self, m: &Mirror, pos: Pos) -> Option<HashMap<String, Vec<Piece>>> {
+        let mut out = HashMap::new();
+        let prog = self.prog;
+        let fns: HashSet<String> = prog.fns.iter().map(|f| f.name.clone()).collect();
+        for s in &m.body {
+            let StmtKind::Use(name) = &s.kind else { continue };
+            let i = prog.fns.iter().position(|f| f.name == *name)?;
+            let mut pieces = vec![];
+            for i in self.with_helpers(i) {
+                let f = &prog.fns[i];
+                let mut names = vec![];
+                assigned(&f.body, &mut names);
+                // Types of a function's own variables come from the checker, by expression.
+                let mut types: HashMap<String, Ty> = names.into_iter().map(|n| (n, Ty::Int)).collect();
+                types.extend(f.params.iter().map(|p| (p.name.clone(), ty_of(p.ty))));
+                if let Some(n) = types.keys().find(|n| fns.contains(*n)) {
+                    self.err(Diag::error(f.pos, format!("mirrored code cannot use `{}` for both a function and a variable", n)));
+                    return None;
+                }
+                let empty = HashMap::new();
+                let kinds = std::mem::take(&mut self.kinds);
+                let mut w = Writer::new(m.lang, &types, &fns, &kinds, &empty, true);
+                w.also_set.extend(f.params.iter().map(|p| p.name.clone()));
+                set_outside_counting(&f.body, &mut w.also_set);
+                let wrote = w.function(f);
+                pieces.extend(w.out);
+                self.kinds = kinds;
+                if let Err(d) = wrote {
+                    self.err(d);
+                    return None;
+                }
+            }
+            // Only fixed values can appear in a function, so all of it is known now.
+            let mut text = String::new();
+            for p in pieces {
+                match p {
+                    Piece::Lit(l) => text += &l,
+                    Piece::Var(v) => text += &v,
+                    Piece::Value(e, bracket) => text += &self.fixed_literal(&e, bracket, m.lang)?,
+                }
+            }
+            out.insert(name.clone(), vec![Piece::Lit(text)]);
+        }
+        let _ = pos;
+        Some(out)
+    }
+
+    fn fixed_literal(&mut self, e: &Expr, bracket: bool, lang: Lang) -> Option<String> {
+        let v = self.constant(e)?;
+        let TK::Const(bits) = v.kind else { return None };
+        self.literal_text(bits, v.ty, bracket, lang, e.pos)
+    }
+
+    fn literal_text(&mut self, bits: u64, ty: Ty, bracket: bool, lang: Lang, pos: Pos) -> Option<String> {
+        let f = flags(lang) | if bracket { rt::BRACKET_NEGATIVE } else { 0 };
+        match unsafe { rt::literal(bits, ty.code(), f) } {
+            Ok(s) => Some(s),
+            Err(e) => {
+                self.err(Diag::error(pos, e));
+                None
+            }
+        }
+    }
+
+    /// Source pieces as one text value.
+    fn render(&mut self, pieces: &[Piece], lang: Lang, flow: &mut Flow, line: u32) -> Option<TExpr> {
+        let mut parts: Vec<TExpr> = vec![];
+        let mut fixed = String::new();
+        for p in pieces {
+            let part = match p {
+                Piece::Lit(l) => {
+                    fixed += l;
+                    continue;
+                }
+                Piece::Var(v) if !self.renamed.contains(v) => {
+                    fixed += v;
+                    continue;
+                }
+                Piece::Var(v) => TExpr::new(TK::Var(self.display_name(v)), Ty::Text, line),
+                Piece::Value(e, bracket) => {
+                    let mut v = self.expr(e, flow)?;
+                    fold::fold(&mut v, None, &[]);
+                    if matches!(v.ty, Ty::Row(_) | Ty::List(Elem::Row(_))) {
+                        return self.to_text(v, e.pos);
+                    }
+                    if let TK::Const(b) = v.kind {
+                        fixed += &self.literal_text(b, v.ty, *bracket, lang, e.pos)?;
+                        continue;
+                    }
+                    let f = flags(lang) | rt::LITERAL | if *bracket { rt::BRACKET_NEGATIVE } else { 0 };
+                    self.foreign(v, f, e.pos)?
+                }
+            };
+            if !fixed.is_empty() {
+                parts.push(TExpr::new(TK::Const(self.pool.text(&std::mem::take(&mut fixed))), Ty::Text, line));
+            }
+            parts.push(part);
+        }
+        if !fixed.is_empty() || parts.is_empty() {
+            parts.push(TExpr::new(TK::Const(self.pool.text(&fixed)), Ty::Text, line));
+        }
+        Some(if parts.len() == 1 { parts.remove(0) } else { TExpr::new(TK::Concat(parts), Ty::Text, line) })
+    }
+
+    fn display_name(&mut self, var: &str) -> usize {
+        let name = format!("{}\0name", var);
+        let new = !self.vars.contains_key(&name);
+        let slot = self.hidden(&name, Ty::Text);
+        if new {
+            let own = self.pool.text(var);
+            self.init.push(TStmt::Let(slot, TExpr::new(TK::Const(own), Ty::Text, 0)));
+        }
+        slot
+    }
+
+    fn rename(&mut self, var: &str, e: &Expr, pos: Pos, flow: &mut Flow) -> Option<TStmt> {
+        let line = pos.line;
+        if self.mirror.is_some() || !self.mirrored.contains(var) {
+            self.err(Diag::error(pos, format!("`name {}` needs a variable that mirrored code sets", var)).hint("write it before the first mirror"));
+            return None;
+        }
+        let v = self.expr(e, flow)?;
+        let mut v = self.want(v, Ty::Text, e.pos, "a name")?;
+        let used = self.hidden(&format!("{}\0used", var), Ty::Int);
+        v = TExpr::new(TK::Helper(rt::new_name, vec![v, TExpr::new(TK::Var(used), Ty::Int, line)]), Ty::Text, line);
+        let mut others: Vec<String> = self.mirrored.iter().filter(|n| *n != var).cloned().collect();
+        others.sort();
+        let fixed: Vec<String> = self.prog.fns.iter().map(|f| f.name.clone()).collect();
+        for n in others.into_iter().chain(fixed) {
+            let other = if self.renamed.contains(&n) {
+                TExpr::new(TK::Var(self.display_name(&n)), Ty::Text, line)
+            } else {
+                TExpr::new(TK::Const(self.pool.text(&n)), Ty::Text, line)
+            };
+            v = TExpr::new(TK::Helper(rt::distinct_name, vec![v, other]), Ty::Text, line);
+        }
+        Some(TStmt::Let(self.display_name(var), v))
+    }
+
+    // ---- what mirrored code prints and does ----
+
+    fn foreign(&mut self, v: TExpr, f: u64, pos: Pos) -> Option<TExpr> {
+        if f & 1 == rt::JAVASCRIPT && matches!(v.ty, Ty::List(_)) && f & rt::LITERAL == 0 {
+            self.err(Diag::error(pos, "JavaScript shows lists in its own way, so they cannot be printed here").hint("print join(xs, \", \")"));
+            return None;
+        }
+        let line = v.line;
+        let (code, f) = (TExpr::int(v.ty.code() as i64, line), TExpr::int(f as i64, line));
+        Some(TExpr::new(TK::Helper(rt::foreign, vec![v, code, f]), Ty::Text, line))
+    }
+
+    /// Built-ins whose result depends on the language.
+    fn foreign_call(&mut self, name: &str, v: &[TExpr], line: u32) -> Option<TExpr> {
+        let lang = self.lang?;
+        let py = lang == Lang::Python;
+        let real = |c: &Self, x: &TExpr| match x.ty {
+            Ty::Real => Some(x.clone()),
+            Ty::Int => Some(c.widen(x.clone())),
+            _ => None,
+        };
+        let helper = |h: Helper, args: Vec<TExpr>, ty| Some(TExpr::new(TK::Helper(h, args), ty, line));
+        let js_kind = match name {
+            "int" => 0,
+            "floor" => 1,
+            "ceil" => 2,
+            _ => 3,
+        };
+        match (name, v) {
+            ("round", [x]) if py => helper(rt::py_round, vec![real(self, x)?], Ty::Int),
+            ("round", [x, d]) if py && d.ty == Ty::Int => helper(rt::py_round_to, vec![real(self, x)?, d.clone()], Ty::Real),
+            ("round" | "floor" | "ceil", [x]) if !py => helper(rt::js_to_int, vec![real(self, x)?, TExpr::int(js_kind, line)], Ty::Int),
+            ("int", [x]) if !py && x.ty == Ty::Real => helper(rt::js_to_int, vec![x.clone(), TExpr::int(0, line)], Ty::Int),
+            ("int", [x]) if x.ty == Ty::Text => helper(rt::plain_int, vec![x.clone()], Ty::Int),
+            ("real", [x]) if x.ty == Ty::Int => Some(self.widen(x.clone())),
+            _ => None,
+        }
+    }
+
+    fn print(&mut self, s: &Stmt, args: &[Expr], flow: &mut Flow) -> Option<TStmt> {
+        let (Some(m), Some(lang)) = (self.mirror.clone(), self.lang) else {
+            self.err(Diag::error(s.pos, "`print` only works inside a mirror").hint("write messages with `user \"...\"` and `assistant \"...\"`"));
+            return None;
+        };
+        let line = s.pos.line;
+        let fixed = |c: &mut Self, t: &str| TExpr::new(TK::Const(c.pool.text(t)), Ty::Text, line);
+        let mut parts = vec![];
+        for (i, a) in args.iter().enumerate() {
+            let v = self.expr(a, flow)?;
+            if i > 0 {
+                parts.push(fixed(self, " "));
+            }
+            if matches!(v.ty, Ty::Row(_) | Ty::List(Elem::Row(_))) {
+                return self.to_text(v, a.pos).map(|_| TStmt::Block(vec![]));
+            }
+            // console.log looks for codes like %d in its first text if more follows.
+            let coded = lang == Lang::JavaScript && i == 0 && args.len() > 1 && v.ty == Ty::Text;
+            let v = if coded { TExpr::new(TK::Helper(rt::js_first, vec![v]), Ty::Text, line) } else { v };
+            parts.push(if v.ty == Ty::Text { v } else { self.foreign(v, flags(lang) | rt::PRINT, a.pos)? });
+        }
+        parts.push(fixed(self, "\n"));
+        let text = TExpr::new(TK::Concat(parts), Ty::Text, line);
+        let mut all = vec![];
+        if let Some(o) = m.out {
+            all.push(self.add_text(o, text.clone(), line));
+        }
+        if m.steps.is_some() {
+            let says = fixed(self, "prints ");
+            all.push(self.step(&m, s, vec![says, text], false));
+        }
+        Some(TStmt::Block(all))
+    }
+
+    fn add_text(&mut self, slot: usize, text: TExpr, line: u32) -> TStmt {
+        let old = TExpr::new(TK::Var(slot), Ty::Text, line);
+        TStmt::Let(slot, TExpr::new(TK::Concat(vec![old, text]), Ty::Text, line))
+    }
+
+    /// Adds `line N: ...` to the step list.
+    fn step(&mut self, m: &Mirrored, s: &Stmt, what: Vec<TExpr>, newline: bool) -> TStmt {
+        let line = s.pos.line;
+        let offset = m.lines.get(&address(s)).copied().unwrap_or(0) as i64 + 1;
+        let number = TExpr::bin(Op::Add, TExpr::new(TK::Var(m.line), Ty::Int, line), TExpr::int(offset, line));
+        let code = TExpr::int(Ty::Int.code() as i64, line);
+        let mut parts = vec![
+            TExpr::new(TK::Const(self.pool.text("line ")), Ty::Text, line),
+            TExpr::new(TK::Helper(rt::to_text, vec![number, code]), Ty::Text, line),
+            TExpr::new(TK::Const(self.pool.text(": ")), Ty::Text, line),
+        ];
+        parts.extend(what);
+        if newline {
+            parts.push(TExpr::new(TK::Const(self.pool.text("\n")), Ty::Text, line));
+        }
+        self.add_text(m.steps.unwrap(), TExpr::new(TK::Concat(parts), Ty::Text, line), line)
+    }
+
+    fn assignment_step(&mut self, m: &Mirrored, s: &Stmt, name: &str) -> TStmt {
+        let line = s.pos.line;
+        let shown = if self.renamed.contains(name) {
+            TExpr::new(TK::Var(self.display_name(name)), Ty::Text, line)
+        } else {
+            TExpr::new(TK::Const(self.pool.text(name)), Ty::Text, line)
+        };
+        let is = TExpr::new(TK::Const(self.pool.text(" = ")), Ty::Text, line);
+        let (slot, ty) = self.vars[name];
+        let value = TExpr::new(TK::Var(slot), ty, line);
+        let f = flags(self.lang.unwrap()) | rt::LITERAL;
+        let args = vec![value, TExpr::int(ty.code() as i64, line), TExpr::int(f as i64, line)];
+        let value = TExpr::new(TK::Helper(rt::foreign, args), Ty::Text, line);
+        self.step(m, s, vec![shown, is, value], true)
+    }
+
+    fn condition_step(&mut self, m: &Mirrored, s: &Stmt, c: &Expr, holds: bool) -> TStmt {
+        let line = s.pos.line;
+        let lang = self.lang.unwrap();
+        let pieces = m.conds.get(&address(c)).cloned().unwrap_or_default();
+        // Values from outside follow Spider's rules, not the mirror's.
+        let (l, old) = (self.lang.take(), self.mirror.take());
+        let mut flow = Flow::new(None);
+        let text = self.render(&pieces, lang, &mut flow, line);
+        (self.lang, self.mirror) = (l, old);
+        let text = text.unwrap_or_else(|| TExpr::new(TK::Const(self.pool.text("")), Ty::Text, line));
+        let verdict = match (lang, holds) {
+            (Lang::Python, true) => " is True",
+            (Lang::Python, false) => " is False",
+            (_, true) => " is true",
+            (_, false) => " is false",
+        };
+        let verdict = TExpr::new(TK::Const(self.pool.text(verdict)), Ty::Text, line);
+        self.step(m, s, vec![text, verdict], true)
+    }
+
+    fn loop_step(&mut self, s: &Stmt, name: &str, body: &mut Vec<TStmt>) {
+        if let Some(m) = self.mirror.clone().filter(|m| m.steps.is_some()) {
+            if self.vars.contains_key(name) {
+                body.insert(0, self.assignment_step(&m, s, name));
+            }
+        }
+    }
+
+    // ---- solve ----
+
+    /// Nested loops over every unknown, each rule tested as soon as its unknowns are known.
+    /// Stops at the second solution: all that matters is none, exactly one, or more.
+    fn solve(&mut self, count: &str, vars: &[(String, Domain)], rules: &[Expr], pos: Pos, flow: &mut Flow) -> Option<TStmt> {
+        let line = pos.line;
+        if vars.len() > 40 {
+            self.err(Diag::error(pos, "a solve can have at most 40 unknowns"));
+            return None;
+        }
+        let n = self.declare(count, Ty::Int, pos)?;
+        let before = flow.set.clone();
+        let mut made = vec![];
+        let mut first = vec![];
+        for (i, (name, domain)) in vars.iter().enumerate() {
+            if vars[..i].iter().any(|v| v.0 == *name) || name == count {
+                self.err(Diag::error(pos, format!("`{}` appears twice in this solve", name)));
+                return None;
+            }
+            let (lo, hi, inclusive, ty) = match domain {
+                Domain::Range(lo, hi, inc) => {
+                    let (a, b) = (self.expr(lo, flow)?, self.expr(hi, flow)?);
+                    (self.want(a, Ty::Int, lo.pos, "a range end")?, Some(self.want(b, Ty::Int, hi.pos, "a range end")?), *inc, Ty::Int)
+                }
+                Domain::List(xs) => {
+                    let v = self.expr(xs, flow)?;
+                    let Ty::List(e) = v.ty else {
+                        self.err(Diag::error(xs.pos, format!("an unknown needs a range or a list to come from, not {}", v.ty.name())));
+                        return None;
+                    };
+                    (v, None, false, e.ty())
+                }
+            };
+            let slot = self.declare(name, ty, pos)?;
+            if let Some(s) = &mut flow.set {
+                s.insert(slot);
+            }
+            made.push((slot, lo, hi, inclusive));
+            first.push(self.hidden(&format!("{}\0first", name), ty));
+        }
+        let mut at: Vec<Vec<TExpr>> = vec![vec![]; vars.len()];
+        for r in rules {
+            let Some(last) = vars.iter().rposition(|v| mentions(r, &v.0)) else {
+                self.err(Diag::error(r.pos, "this rule does not mention any unknown").hint("check it with `require` instead"));
+                return None;
+            };
+            at[last].push(self.cond(r, flow)?);
+        }
+        let int = |x| TExpr::int(x, line);
+        let var = |s, t| TExpr::new(TK::Var(s), t, line);
+        let test = |c, x| TExpr::new(TK::Cmp(c, Box::new(var(n, Ty::Int)), Box::new(int(x))), Ty::Bool, line);
+        let ty_of_slot = |c: &Self, s: usize| c.vars[&c.var_names[s]].1;
+        let mut save = vec![];
+        for ((slot, ..), f) in made.iter().zip(&first) {
+            save.push(TStmt::Let(*f, var(*slot, ty_of_slot(self, *slot))));
+        }
+        let mut inner = vec![TStmt::Let(n, TExpr::bin(Op::Add, var(n, Ty::Int), int(1))), TStmt::If(test(Cmp::Eq, 1), save, vec![])];
+        for ((slot, lo, hi, inclusive), rules) in made.iter().zip(at).rev() {
+            for r in rules.into_iter().rev() {
+                inner = vec![TStmt::If(r, inner, vec![])];
+            }
+            inner.push(TStmt::If(test(Cmp::Ge, 2), vec![TStmt::Break], vec![]));
+            inner = vec![match hi {
+                Some(hi) => TStmt::ForRange { var: *slot, lo: lo.clone(), hi: hi.clone(), inclusive: *inclusive, body: inner, line },
+                None => TStmt::ForIn { var: *slot, list: lo.clone(), body: inner, line },
+            }];
+        }
+        let mut all = vec![TStmt::Let(n, int(0))];
+        for f in &first {
+            let ty = ty_of_slot(self, *f);
+            let zero = self.zero(ty);
+            all.push(TStmt::Let(*f, zero));
+        }
+        all.extend(inner);
+        for ((slot, ..), f) in made.iter().zip(&first) {
+            all.push(TStmt::Let(*slot, var(*f, ty_of_slot(self, *f))));
+        }
+        flow.set = before;
+        if let Some(s) = &mut flow.set {
+            s.insert(n);
+            s.extend(made.iter().map(|m| m.0));
+        }
+        Some(TStmt::Block(all))
+    }
+}
+
+fn haunt_block(b: &mut [TStmt], own: &HashMap<usize, usize>, site: usize, spots: &mut i64) {
+    // Slips are written as something added, so nothing has to be worked out twice.
+    let once = |k: i64, how: i64, line: u32| {
+        let args = vec![TExpr::new(TK::Var(site), Ty::Int, line), TExpr::int(k, line), TExpr::int(how, line)];
+        TExpr::new(TK::Helper(rt::slip, args), Ty::Int, line)
+    };
+    let when = |k: i64, yes: i64, no: i64, line: u32| {
+        let here = TExpr::new(TK::Cmp(Cmp::Eq, Box::new(TExpr::new(TK::Var(site), Ty::Int, line)), Box::new(TExpr::int(k, line))), Ty::Bool, line);
+        TExpr::new(TK::If(Box::new(here), Box::new(TExpr::int(yes, line)), Box::new(TExpr::int(no, line))), Ty::Int, line)
+    };
+    fn marked(args: &[TExpr], what: i64) -> bool {
+        matches!(args, [_, _, TExpr { kind: TK::Const(m), .. }] if *m == what as u64)
+    }
+    type When<'a> = &'a dyn Fn(i64, i64, i64, u32) -> TExpr;
+    type Once<'a> = &'a dyn Fn(i64, i64, u32) -> TExpr;
+    fn up(a: &mut TExpr, b: &TExpr, mut spot: impl FnMut() -> i64, once: Once, line: u32) {
+        if let TK::Const(d) = b.kind {
+            if (d as i64) > 1 {
+                let old = std::mem::replace(a, TExpr::int(0, line));
+                let more = TExpr::bin(Op::Mul, once(spot(), 2, line), TExpr::int(d as i64 - 1, line));
+                *a = TExpr::bin(Op::Add, old, more);
+            }
+        }
+    }
+    fn expr(e: &mut TExpr, own: &HashMap<usize, usize>, spots: &mut i64, when: When, once: Once) {
+        for c in e.children_mut() {
+            expr(c, own, spots, when, once);
+        }
+        let line = e.line;
+        let mut spot = || {
+            *spots += 1;
+            *spots - 1
+        };
+        match &mut e.kind {
+            TK::Var(v) => *v = own.get(v).copied().unwrap_or(*v),
+            // A sum that comes out wrong, once.
+            TK::Bin(Op::Add | Op::Sub, ..) if e.ty == Ty::Int => {
+                let old = std::mem::replace(e, TExpr::int(0, line));
+                *e = TExpr::bin(Op::Add, old, once(spot(), 0, line));
+            }
+            // A times table slip.
+            TK::Bin(Op::Mul, _, b) if e.ty == Ty::Int => {
+                let old = std::mem::replace(&mut **b, TExpr::int(0, line));
+                **b = TExpr::bin(Op::Add, old, once(spot(), 1, line));
+            }
+            TK::Helper(_, args) if marked(args, rt::IS_TIMES) => {
+                let old = std::mem::replace(&mut args[1], TExpr::int(0, line));
+                args[1] = TExpr::bin(Op::Add, old, once(spot(), 1, line));
+            }
+            // Rounding up instead of down.
+            TK::Bin(Op::FloorDiv, a, b) => up(a, b, spot, once, line),
+            TK::Helper(_, args) if marked(args, rt::IS_DIVIDE) => {
+                let (a, b) = args.split_at_mut(1);
+                up(&mut a[0], &b[0], spot, once, line)
+            }
+            // < for <=, > for >=, and the other way round.
+            TK::Cmp(c @ (Cmp::Lt | Cmp::Le | Cmp::Gt | Cmp::Ge), a, b) if a.ty == Ty::Int => {
+                let d = if matches!(c, Cmp::Lt | Cmp::Ge) { 1 } else { -1 };
+                let old = std::mem::replace(&mut **b, TExpr::int(0, line));
+                **b = TExpr::bin(Op::Add, old, when(spot(), d, 0, line));
+            }
+            _ => {}
+        }
+    }
+    for s in b {
+        match s {
+            TStmt::Let(v, e) => {
+                *v = own.get(v).copied().unwrap_or(*v);
+                expr(e, own, spots, &when, &once);
+            }
+            TStmt::If(c, a, b) => {
+                expr(c, own, spots, &when, &once);
+                haunt_block(a, own, site, spots);
+                haunt_block(b, own, site, spots);
+            }
+            TStmt::While(c, b, _) => {
+                expr(c, own, spots, &when, &once);
+                haunt_block(b, own, site, spots);
+            }
+            TStmt::ForRange { var, lo, hi, inclusive, body, line } => {
+                *var = own.get(var).copied().unwrap_or(*var);
+                expr(lo, own, spots, &when, &once);
+                expr(hi, own, spots, &when, &once);
+                // One round too many or too few.
+                let old = std::mem::replace(hi, TExpr::int(0, *line));
+                *hi = TExpr::bin(Op::Add, old, when(*spots, if *inclusive { -1 } else { 1 }, 0, *line));
+                *spots += 1;
+                haunt_block(body, own, site, spots);
+            }
+            TStmt::ForIn { var, list, body, .. } => {
+                *var = own.get(var).copied().unwrap_or(*var);
+                expr(list, own, spots, &when, &once);
+                haunt_block(body, own, site, spots);
+            }
+            TStmt::Block(b) => haunt_block(b, own, site, spots),
+            _ => {}
+        }
+    }
 }

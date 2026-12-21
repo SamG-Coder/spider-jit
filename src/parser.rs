@@ -12,7 +12,7 @@ const RESERVED: &[&str] = &[
     "continue", "fn", "node", "neuron", "layer", "bank", "const", "when", "net",
 ];
 
-const TOP_WORDS: &[&str] = &["net", "seed", "learn", "const", "bank", "neuron", "layer", "fn", "tool", "node"];
+const TOP_WORDS: &[&str] = &["net", "seed", "learn", "mix", "const", "bank", "neuron", "layer", "fn", "tool", "node"];
 
 struct Parser {
     toks: Vec<Token>,
@@ -154,6 +154,10 @@ impl Parser {
                 self.next();
                 prog.learn = Some(self.learn(pos)?);
             }
+            "mix" => {
+                self.next();
+                prog.mix = Some(self.mix(pos)?);
+            }
             "const" => {
                 self.next();
                 let name = self.name("a constant name")?;
@@ -251,6 +255,48 @@ impl Parser {
             }
         }
         Ok(l)
+    }
+
+    fn mix(&mut self, pos: Pos) -> Res<Mix> {
+        let hint = "mix kind { easy: 50%, hard: 50% }, or mix kind { easy, hard } for equal shares";
+        let tag = self.name("a tag name")?;
+        self.expect("{")?;
+        let mut parts: Vec<(String, f64)> = vec![];
+        while !self.eat("}") {
+            let vpos = self.pos();
+            let value = match self.peek().clone() {
+                Tok::Ident(w) => {
+                    self.next();
+                    if w == "true" || w == "false" { w } else { crate::output::json_str(&w) }
+                }
+                Tok::Int(n) => {
+                    self.next();
+                    n.to_string()
+                }
+                Tok::Str(_) => crate::output::json_str(&self.plain_text()?),
+                _ => return Err(self.unexpected("a tag value").hint(hint)),
+            };
+            if parts.iter().any(|p| p.0 == value) {
+                return Err(Diag::error(vpos, "this value is in the mix twice"));
+            }
+            let mut share = 1.0;
+            if self.eat(":") {
+                share = match self.next() {
+                    Tok::Int(n) if n > 0 => n as f64,
+                    Tok::Real(x) if x > 0.0 => x,
+                    _ => return Err(Diag::error(vpos, "a share must be a number above 0").hint(hint)),
+                };
+                self.eat("%");
+            }
+            parts.push((value, share));
+            if !self.eat(",") && !self.is("}") {
+                return Err(self.unexpected("`,` or `}`").hint(hint));
+            }
+        }
+        if parts.is_empty() {
+            return Err(Diag::error(pos, "an empty mix").hint(hint));
+        }
+        Ok(Mix { tag, parts, pos })
     }
 
     fn bank(&mut self, pos: Pos) -> Res<BankDecl> {
@@ -425,13 +471,25 @@ impl Parser {
                 }
                 StmtKind::Call(name, args)
             }
+            "mirror" => StmtKind::Mirror(self.mirror(pos)?),
+            "print" => {
+                self.expect("(")?;
+                StmtKind::Print(self.comma_list(")")?)
+            }
+            "use" => StmtKind::Use(self.name("a function name")?),
+            "name" => {
+                let var = self.name("a variable name")?;
+                self.expect("=")?;
+                StmtKind::Rename(var, self.expr()?)
+            }
+            "solve" => self.solve()?,
             "return" => StmtKind::Return(self.expr()?),
             "break" => StmtKind::Break,
             "continue" => StmtKind::Continue,
             _ => {
                 let known = [
                     "let", "if", "while", "for", "require", "reward", "system", "user", "assistant", "result", "rejected",
-                    "tag", "call", "return", "break", "continue",
+                    "tag", "call", "mirror", "name", "solve", "return", "break", "continue",
                 ];
                 let d = Diag::error(pos, format!("`{}` does not start a statement", word));
                 return Err(match crate::diag::nearest(&word, known.iter().copied()) {
@@ -441,6 +499,62 @@ impl Parser {
             }
         };
         Ok(Stmt { kind, pos })
+    }
+
+    fn mirror(&mut self, pos: Pos) -> Res<Mirror> {
+        let hint = "mirror python (code: c, out: o) { ... }";
+        let lang = match self.next() {
+            Tok::Ident(l) if l == "python" => Lang::Python,
+            Tok::Ident(l) if l == "javascript" => Lang::JavaScript,
+            _ => return Err(Diag::error(pos, "a mirror needs a language: python or javascript").hint(hint)),
+        };
+        let mut m = Mirror { lang, code: None, out: None, slip: None, steps: None, body: vec![] };
+        self.expect("(")?;
+        while !self.eat(")") {
+            let kpos = self.pos();
+            let key = self.name("code, out, slip or steps")?;
+            self.expect(":")?;
+            let var = Some(self.name("the name of a text variable")?);
+            match key.as_str() {
+                "code" => m.code = var,
+                "out" => m.out = var,
+                "slip" => m.slip = var,
+                "steps" => m.steps = var,
+                _ => return Err(Diag::error(kpos, format!("a mirror has no `{}`", key)).hint("it can fill code, out, slip and steps")),
+            }
+            if !self.eat(",") && !self.is(")") {
+                return Err(self.unexpected("`,` or `)`").hint(hint));
+            }
+        }
+        m.body = self.block()?;
+        Ok(m)
+    }
+
+    fn solve(&mut self) -> Res<StmtKind> {
+        let count = self.name("a variable for the number of solutions")?;
+        self.expect(":")?;
+        let mut vars = vec![];
+        loop {
+            let var = self.name("an unknown")?;
+            if !self.eat_word("in") {
+                return Err(self.unexpected("`in`").hint("solve n: a in 1..=9, b in 1..=9 where a < b, a * b == 12"));
+            }
+            let lo = self.expr()?;
+            let inclusive = self.is("..=");
+            let domain = if self.eat("..=") || self.eat("..") { Domain::Range(lo, self.expr()?, inclusive) } else { Domain::List(lo) };
+            vars.push((var, domain));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        if !self.eat_word("where") {
+            return Err(self.unexpected("`where` and the rules").hint("solve n: a in 1..=9, b in 1..=9 where a < b, a * b == 12"));
+        }
+        let mut rules = vec![self.expr()?];
+        while self.eat(",") {
+            rules.push(self.expr()?);
+        }
+        Ok(StmtKind::Solve { count, vars, rules })
     }
 
     fn if_stmt(&mut self) -> Res<StmtKind> {
@@ -718,7 +832,10 @@ impl Parser {
                             return Err(self.unexpected("`then`").hint("as a value, write `if c then a else b`"));
                         }
                         let a = self.expr()?;
-                        if !self.eat_word("else") {
+                        if self.is_word("elif") {
+                            // Read the rest as an `if` of its own.
+                            self.toks[self.i].tok = Tok::Ident("if".into());
+                        } else if !self.eat_word("else") {
                             return Err(self.unexpected("`else`"));
                         }
                         (a, self.expr()?)
